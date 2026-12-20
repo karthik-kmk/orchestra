@@ -1,0 +1,155 @@
+x-check: &check
+  interval: 10s
+  timeout: 7s
+  retries: 8
+  start_period: 25s
+
+services:
+  postgres:
+    image: postgres:17.8-alpine
+    networks: [database]
+    ports: ["127.0.0.1:${PG_PORT:-5433}:5432"]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python scripts/setup.py}
+      MIGRATOR_PASSWORD: ${MIGRATOR_PASSWORD:?Run python scripts/setup.py}
+      API_PASSWORD: ${API_PASSWORD:?Run python scripts/setup.py}
+      ORCHESTRATOR_PASSWORD: ${ORCHESTRATOR_PASSWORD:?Run python scripts/setup.py}
+      SCHEDULER_PASSWORD: ${SCHEDULER_PASSWORD:?Run python scripts/setup.py}
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      <<: *check
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${POSTGRES_USER:-postgres}", "-d", "${POSTGRES_DB:-postgres}"]
+
+  flyway:
+    image: flyway/flyway:11.20.0
+    profiles: [migration]
+    networks: [database]
+    volumes: ["./migrations/sql:/flyway/sql:ro"]
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-postgres}
+      FLYWAY_USER: orchestra_migrator
+      FLYWAY_PASSWORD: ${MIGRATOR_PASSWORD:?Run python scripts/setup.py}
+    command: info
+
+  kafka:
+    image: apache/kafka:4.1.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes: ["kraft:/var/lib/kafka/data"]
+    healthcheck:
+      <<: *check
+      interval: 30s
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+
+  valkey:
+    image: valkey/valkey:8.1.5-alpine
+    healthcheck:
+      <<: *check
+      test: ["CMD", "valkey-cli", "ping"]
+
+  object-storage:
+    image: chrislusf/seaweedfs:4.17
+    command: mini -dir=/data
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Run python scripts/setup.py}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Run python scripts/setup.py}
+    volumes: ["objects:/data"]
+    healthcheck:
+      <<: *check
+      test: ["CMD", "wget", "-qO-", "http://localhost:9333/cluster/status"]
+
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    networks: [default, database]
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    environment:
+      KAFKA: kafka:9092
+      DB_HOST: postgres
+      DB_NAME: ${POSTGRES_DB:-postgres}
+      DB_PASSWORD: ${API_PASSWORD:?Run python scripts/setup.py}
+      STORAGE_URL: http://object-storage:8333
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Run python scripts/setup.py}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Run python scripts/setup.py}
+      CACHE_HOST: valkey
+    healthcheck:
+      <<: *check
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
+
+  orchestrator:
+    build:
+      context: .
+      dockerfile: services/orchestrator/Dockerfile
+    networks: [default, database]
+    
+    environment:
+      KAFKA: kafka:9092
+      DB_HOST: postgres
+      DB_NAME: ${POSTGRES_DB:-postgres}
+      DB_PASSWORD: ${ORCHESTRATOR_PASSWORD:?Run python scripts/setup.py}
+    healthcheck:
+      <<: *check
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: services/scheduler/Dockerfile
+    networks: [default, database]
+    
+    environment:
+      KAFKA: kafka:9092
+      DB_HOST: postgres
+      DB_NAME: ${POSTGRES_DB:-postgres}
+      DB_PASSWORD: ${SCHEDULER_PASSWORD:?Run python scripts/setup.py}
+    healthcheck:
+      <<: *check
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: services/worker/Dockerfile
+    networks: [default]
+    scale: 2
+    environment:
+      KAFKA: kafka:9092
+      STORAGE_URL: http://object-storage:8333
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Run python scripts/setup.py}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Run python scripts/setup.py}
+    healthcheck:
+      <<: *check
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
+
+  frontend:
+    build: ./frontend
+    ports: ["127.0.0.1:${UI_PORT:-5173}:5173"]
+    environment:
+      API_TARGET: http://api:8000
+    healthcheck:
+      <<: *check
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5173/"]
+
+networks:
+  database: {}
+  default: {}
+volumes:
+  pg:
+  kraft:
+  objects:

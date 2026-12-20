@@ -32,14 +32,16 @@ async def available(probe: Probe) -> bool:
 
 
 def health_app(
-    service: str, settings: Broker, cache_host: str | None = None
+    service: str, settings: Broker | Database, cache_host: str | None = None
 ) -> FastAPI:
     app = FastAPI(
         title=f"Orchestra {service}",
         docs_url="/docs" if service == "api" else None,
         redoc_url=None,
     )
-    checks: dict[str, Probe] = {"kafka": lambda: probes.kafka(settings.kafka)}
+    checks: dict[str, Probe] = {}
+    if isinstance(settings, Broker):
+        checks["kafka"] = lambda: probes.kafka(settings.kafka)
     if isinstance(settings, Database):
         checks["postgres"] = lambda: probes.postgres(settings, "orchestra_" + service)
     if isinstance(settings, Storage):
@@ -76,6 +78,7 @@ def health_app(
                 request_id = str(uuid4())
         except ValueError:
             request_id = str(uuid4())
+        request.state.request_id = request_id
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
         emit(

@@ -1,0 +1,37 @@
+services:
+  api-internal:
+    environment:
+      DB_NAME: orchestra_test
+  flyway:
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/orchestra_test
+  postgres:
+    environment:
+      POSTGRES_DB: orchestra_test
+    ports: !reset []
+    volumes: !override
+      - ./infrastructure/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    tmpfs:
+      - /var/lib/postgresql/data
+  integration:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+      target: integration
+    networks: [database, default]
+    volumes:
+      - ./tests:/tests:ro
+    environment:
+      DB_HOST: postgres
+      DB_NAME: orchestra_test
+      DB_PASSWORD: ${API_PASSWORD}
+      ORCHESTRATOR_PASSWORD: ${ORCHESTRATOR_PASSWORD}
+      SCHEDULER_PASSWORD: ${SCHEDULER_PASSWORD}
+      READONLY_PASSWORD: ${READONLY_PASSWORD}
+      CACHE_HOST: valkey
+      JWT_KEY: ${JWT_KEY}
+      KAFKA: kafka:9092
+      STORAGE_URL: http://object-storage:8333
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+    command: ["/app/.venv/bin/python","/tests/integration.py"]

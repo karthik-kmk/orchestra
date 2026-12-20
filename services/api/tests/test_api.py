@@ -1,6 +1,7 @@
 import json
-from uuid import UUID, uuid4
 from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
 import pytest
 from fastapi.testclient import TestClient
 from orchestra_api.main import create_app

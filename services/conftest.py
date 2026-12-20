@@ -8,6 +8,7 @@ from orchestra_common import probes
 def dependencies(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     for name in (
         "DB_HOST",
+        "JWT_KEY",
         "CACHE_HOST",
         "DB_PASSWORD",
         "AWS_ACCESS_KEY_ID",

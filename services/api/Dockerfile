@@ -1,9 +1,13 @@
-FROM python:3.12.12-slim
+FROM python:3.12.12-slim AS base
 COPY --from=ghcr.io/astral-sh/uv:0.9.26 /uv /bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY packages packages
 COPY services services
 RUN uv sync --locked --no-dev --package orchestra-api --no-editable
+FROM base AS integration
+RUN uv sync --locked --package orchestra-api --no-editable
+USER 10001
+FROM base AS runtime
 USER 10001
 CMD ["/app/.venv/bin/uvicorn","orchestra_api.main:create_app","--factory","--host","0.0.0.0","--no-access-log","--log-level","warning"]

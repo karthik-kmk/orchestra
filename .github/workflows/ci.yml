@@ -19,6 +19,7 @@ jobs:
           uv run --all-packages pytest
           python scripts/setup.py
           docker compose config --quiet
+          python tests/run_integration.py
       - working-directory: frontend
         run: |
           npm ci

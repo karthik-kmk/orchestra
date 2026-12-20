@@ -153,6 +153,8 @@ These rules are non-negotiable:
 
 ## 10. Frontend rules
 
+- For TASK-08, aim for a clean, modern, classy, futuristic 2026 SaaS aesthetic. Use restrained color and typography, polished light/dark/system themes, dense readable workflow and monitoring views, and clear interaction states. Avoid a generic template appearance.
+
 - Follow feature-based React architecture from HLD.md; use TypeScript, reusable components and consistent theme tokens.
 - Provide a modern, polished UI supporting light/dark/system themes, accessibility, responsive layouts and loading/empty/error states.
 - Use real API contracts and backend data. Test fixtures and examples must not impersonate live metrics.

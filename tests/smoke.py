@@ -26,7 +26,7 @@ identity = compose(
 )
 assert identity.strip() == "postgres|postgres", identity
 
-for name in ("api", "worker", "scheduler", "orchestrator"):
+for name in ("api", "api-internal", "worker", "scheduler", "orchestrator"):
     ids = compose("ps", "-q", name).splitlines()
     assert len(ids) == (2 if name == "worker" else 1), name
     for index in range(1, len(ids) + 1):
@@ -61,4 +61,10 @@ except HTTPError as exc:
     assert exc.code == 404
 else:
     raise AssertionError("unexpected internal route")
+try:
+    urlopen(Request(api + "/internal/v1/credentials/introspect", data=b"{}"), timeout=5)
+except HTTPError as exc:
+    assert exc.code == 404
+else:
+    raise AssertionError("public introspection")
 print("Smoke checks passed")

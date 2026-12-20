@@ -12,7 +12,7 @@ class Broker(BaseSettings):
 
 class Database(BaseSettings):
     db_host: Host
-    db_name: Host = "postgres"
+    db_name: str = Field(default="postgres", pattern=r"^[A-Za-z_][A-Za-z_0-9-]{0,62}$")
     db_password: Password
 
 

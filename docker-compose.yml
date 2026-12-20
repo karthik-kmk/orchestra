@@ -13,6 +13,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-postgres}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python scripts/setup.py}
+      READONLY_PASSWORD: ${READONLY_PASSWORD:?Run python scripts/setup.py}
       MIGRATOR_PASSWORD: ${MIGRATOR_PASSWORD:?Run python scripts/setup.py}
       API_PASSWORD: ${API_PASSWORD:?Run python scripts/setup.py}
       ORCHESTRATOR_PASSWORD: ${ORCHESTRATOR_PASSWORD:?Run python scripts/setup.py}
@@ -88,16 +89,32 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Run python scripts/setup.py}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Run python scripts/setup.py}
       CACHE_HOST: valkey
+      JWT_KEY: ${JWT_KEY:?Run python scripts/setup.py}
+      UI_ORIGIN: ${UI_ORIGIN:-http://localhost:${UI_PORT:-5173}}
+      API_ORIGIN: ${API_ORIGIN:-http://localhost:${API_PORT:-8000}}
     healthcheck:
       <<: *check
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
+
+  api-internal:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    networks: [database, control]
+    command: ["/app/.venv/bin/uvicorn", "orchestra_api.main:internal_app", "--factory", "--host", "0.0.0.0", "--no-access-log", "--log-level", "warning"]
+    environment:
+      DB_HOST: postgres
+      DB_NAME: ${POSTGRES_DB:-postgres}
+      DB_PASSWORD: ${API_PASSWORD:?Run python scripts/setup.py}
+    healthcheck:
+      <<: *check
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/live',timeout=5)"]
 
   orchestrator:
     build:
       context: .
       dockerfile: services/orchestrator/Dockerfile
-    networks: [default, database]
-    
+    networks: [default, database, control]
     environment:
       KAFKA: kafka:9092
       DB_HOST: postgres
@@ -111,8 +128,7 @@ services:
     build:
       context: .
       dockerfile: services/scheduler/Dockerfile
-    networks: [default, database]
-    
+    networks: [default, database, control]
     environment:
       KAFKA: kafka:9092
       DB_HOST: postgres
@@ -147,6 +163,7 @@ services:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5173/"]
 
 networks:
+  control: {internal: true}
   database: {}
   default: {}
 volumes:

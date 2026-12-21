@@ -1,6 +1,6 @@
 # Orchestra
 
-Self-hosted workflow orchestration. PostgreSQL and identity are implemented. Orchestrator, Scheduler and Workers still expose foundation health checks only. Workflow management, execution and the authentication UI come later.
+Self-hosted workflow orchestration. PostgreSQL and identity are implemented. Orchestrator, Scheduler and Workers still expose foundation health checks only. The SDK, task registration and workflow publication are available. Execution and the authentication UI come later.
 
 ## Run locally in PowerShell
 
@@ -84,7 +84,7 @@ As Admin POST /api/v1/service-credentials with each of the following example req
 {"name":"demo-worker","principal_type":"WORKER","scopes":["worker:claim"],"allowed_namespaces":["demo"]}
 ```
 
-Platform scopes are credentials:introspect, schedules:manage and executions:control. Worker scopes are worker:register, worker:heartbeat, worker:claim, worker:renew and worker:logs. Worker credentials require explicit lowercase dotted namespaces. builtin, builtins, system and orchestra roots are reserved. These are application permissions, separate from broker ACLs. Optional expires_at is an ISO UTC timestamp.
+Platform scopes are credentials:introspect, schedules:manage and executions:control. Worker scopes are worker:register, worker:heartbeat, worker:disconnect, worker:claim, worker:renew and worker:logs. Worker credentials require explicit lowercase dotted namespaces. builtin, builtins, system and orchestra roots are reserved. These are application permissions, separate from broker ACLs. Optional expires_at is an ISO UTC timestamp.
 
 From the orchestrator container, start an interactive Python shell with `docker compose exec orchestrator python`. Enter the following, supplying tokens only at the hidden prompts.
 
@@ -105,7 +105,89 @@ Expect active true with demo as the authorized namespace. Consumers must enforce
 python tests/run_integration.py
 ```
 
-This command creates a unique Compose project with random test credentials, a temporary PostgreSQL data directory and no published ports. It runs bootstrap, migrate, validate and migrate again, then exercises the public ASGI application and networked internal listener with real PostgreSQL and Valkey. It removes only its test containers and networks. The suite checks runtime privileges, constraints, rollback, rotation races, last-admin protection, rate limits, credentials and auditing. No demo accounts are inserted in the development database.
+This command creates a unique Compose project with random test credentials, a temporary PostgreSQL and Kafka data directories and no published ports. It runs bootstrap, migrate, validate and migrate again, then exercises the public ASGI application and networked internal listener with real PostgreSQL and Valkey. It removes only its test containers and networks. The suite checks runtime privileges, constraints, rollback, rotation races, last-admin protection, rate limits, credentials and auditing. No demo accounts are inserted in the development database.
+
+## Register the example tasks
+
+Follow the startup commands above after upgrading an existing checkout. The setup command preserves existing credentials and adds the missing Kafka secrets. Wait for Kafka and the internal API to be healthy.
+
+Sign in as an administrator at [Swagger](http://localhost:8000/docs). Use POST /api/v1/service-credentials once with this body.
+
+```json
+{
+  "name": "statistics-demo-registration",
+  "principal_type": "WORKER",
+  "scopes": ["worker:register", "worker:heartbeat", "worker:disconnect"],
+  "allowed_namespaces": ["demo"]
+}
+```
+
+Copy the one-time token privately. In a separate PowerShell window run the following command from the repository root. Enter the token at the hidden prompt. The registration service has no published port or database credentials.
+
+```powershell
+docker compose run --rm --build registration
+```
+
+The [registration client](examples/custom_tasks/register.py) loads only [numbers_demo](examples/custom_tasks/numbers_demo.py). It advertises four contracts at version 1.0.0. It reports zero active attempts every five seconds. It does not consume Kafka messages or execute tasks. Keep it running while inspecting GET /api/v1/task-definitions?availability=true and GET /api/v1/workers. Use the definition ID for GET /api/v1/task-definitions/{id}/versions and the worker ID for GET /api/v1/workers/{id}/capabilities.
+
+Ctrl+C requests a disconnect. If the process is killed, the registration becomes offline after 15 seconds. Contracts remain discoverable and can still be published with an offline warning. Use the same worker token when restarting the same named worker. For a different identity, supply a distinct name with `docker compose run --rm -e WORKER_NAME=another-demo registration`. Every process gets a new session ID. Network retries keep the original registration ID.
+
+The SDK can also be imported in a Python 3.12 uv environment after `uv sync --locked --all-packages`. Use `@task(name="demo.example", version="1.0.0")` on typed functions. For explicit Pydantic input models use a single data parameter and optional TaskContext. Exact namespace matching is enforced. Use a new semantic version for changed metadata. The SHA-256 fingerprint covers sorted, compact UTF-8 JSON metadata and excludes the fingerprint field. It does not verify callable code.
+
+## Publish the sample DAG
+
+Use an Admin or Developer account. In Swagger paste [workflow.json](examples/custom_tasks/workflow.json) into POST /api/v1/workflows, or run the commands below once per unique workflow name. The sample generates integers from 1 through 10, sends the array to parallel sum and count nodes, and joins their outputs in combine_statistics. Only definition validation and publication occur here.
+
+```powershell
+$base = 'http://localhost:8000/api/v1'
+$login = Get-Credential -Message 'Enter Orchestra email and password'
+$auth = Invoke-RestMethod "$base/auth/login" -Method Post -Headers @{Origin='http://localhost:5173'} -ContentType 'application/json' -Body (@{email=$login.UserName;password=$login.GetNetworkCredential().Password} | ConvertTo-Json)
+$headers = @{Authorization="Bearer $($auth.access_token)"}
+$sample = Get-Content -Raw examples/custom_tasks/workflow.json
+$workflow = Invoke-RestMethod "$base/workflows" -Method Post -Headers $headers -ContentType 'application/json' -Body $sample
+$url = "$base/workflows/$($workflow.id)"
+Invoke-RestMethod "$url/validation" -Method Post -Headers $headers -ContentType 'application/json' -Body '{}'
+$draft = Invoke-WebRequest "$url/draft" -UseBasicParsing -Headers $headers
+$match = $headers + @{'If-Match'=[string]$draft.Headers['ETag']}
+$v1 = Invoke-RestMethod "$url/versions" -Method Post -Headers $match -ContentType 'application/json' -Body '{}'
+$v1 | Select-Object version, definition_hash
+```
+
+Expect valid true, version 1 and a 64-character hash. Repeating the publish with the old header returns 412. Missing If-Match returns 428. Use the quotes in the ETag. A cycle can be tested without saving by sending the following validation request.
+
+```powershell
+$bad = ($sample | ConvertFrom-Json).definition
+$bad.tasks[0].depends_on = @('combine_statistics')
+Invoke-RestMethod "$url/validation" -Method Post -Headers $headers -ContentType 'application/json' -Body (@{definition=$bad} | ConvertTo-Json -Depth 30)
+```
+
+Expect valid false and a CYCLE error. Edit and republish with a fresh revision, then compare the immutable first version.
+
+```powershell
+$draft = Invoke-WebRequest "$url/draft" -UseBasicParsing -Headers $headers
+$edit = $draft.Content | ConvertFrom-Json
+$edit.definition.tasks[0].inputs.count = 20
+$body = @{definition=$edit.definition;editor_layout=$edit.editor_layout} | ConvertTo-Json -Depth 30
+$saved = Invoke-WebRequest "$url/draft" -UseBasicParsing -Method Put -Headers ($headers + @{'If-Match'=[string]$draft.Headers['ETag']}) -ContentType 'application/json' -Body $body
+$v2 = Invoke-RestMethod "$url/versions" -Method Post -Headers ($headers + @{'If-Match'=[string]$saved.Headers['ETag']}) -ContentType 'application/json' -Body '{}'
+(Invoke-RestMethod "$url/versions/1" -Headers $headers).definition_hash -eq $v1.definition_hash
+Invoke-RestMethod "$url/clone" -Method Post -Headers $headers -ContentType 'application/json' -Body '{"name":"Statistics copy","version":1}'
+foreach ($format in 'json','yaml') {
+    $file = Invoke-WebRequest "$url/export?version=1&format=$format" -UseBasicParsing -Headers $headers
+    $text = if ($file.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($file.Content) } else { $file.Content }
+    $body = @{format=$format;content=$text;name="Imported $format"} | ConvertTo-Json
+    Invoke-RestMethod "$base/workflows/import" -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+}
+Remove-Variable auth,headers,match,login
+```
+
+Exports contain the executable graph only. Draft layout and revision remain separate. Imports create new drafts. An Operator can read and export workflows, but cannot publish. Administrators and Operators can drain a worker with POST /api/v1/workers/{id}/drain and body {}.
+
+**Graph rules.** Full-string references use `${workflow.inputs.field}`, `${tasks.node.output}` or a dotted output property. Use `{"literal":"${tasks.node.output}"}` to preserve a reference-looking string. Conditions use expressions such as `{"op":"gt","args":[{"ref":"${tasks.count_numbers.output}"},{"literal":0}]}`. Allowed operators are eq, ne, lt, lte, gt, gte, and, or and not. Uncertain schema compatibility produces deferred-validation warnings. Resolved data validation belongs to execution. Defaults are 60 seconds, priority zero and three attempts with exponential backoff from 5 to 60 seconds and jitter. Lower the default ceilings with WORKFLOW_NODE_LIMIT (500), WORKFLOW_EDGE_LIMIT (4000), RETRY_ATTEMPT_LIMIT (100) and TIMEOUT_LIMIT (86400 seconds). Imports are capped at 512 KiB, depth 24 and 20,000 JSON values. YAML tags, aliases, duplicate keys and duplicate imported node IDs are rejected.
+
+**Local Kafka access.** The private broker uses KRaft, default-deny ACLs and SASL_PLAINTEXT on the development network. The node identity bootstraps the provisioner's cluster Alter/Describe and prefixed dispatch topic Create/Describe rights. Treat this infrastructure identity as sensitive. Only the private API receives provisioning credentials and the worker key. Health clients use an independent metadata-only probe. The private API provisions a separate SCRAM-SHA-256 principal for each worker credential ID and exact organization/version route. It grants literal Read on that topic and group alone. No worker receives the provisioner password, worker derivation key or node password. The registration example needs only its HTTP credential. Broker secret distribution and decommissioning are separate deployment operations. Revoking an HTTP token does not erase Kafka ACLs.
+
+The local single provisioning process checks ROUTE_LIMIT (default 128) against broker metadata. Topic and ACL creation can survive a database rollback. Retry with the same request to reconcile stable identifiers. No automated orphan cleanup or distributed quota across replicas is claimed. Each route uses one partition and replication factor one. The isolated integration suite pauses only its own Kafka container and verifies retry, topic and group authorization, expiry and publication races. It takes longer than the unit suite.
 
 ## Health and recovery
 
@@ -124,7 +206,7 @@ The smoke script checks every backend replica from inside its container, worker 
 curl.exe -i -H "X-Request-ID: 95d18210-6c9f-4a83-bf36-10ce69a34234" localhost:8000/health/live
 docker compose logs --tail 10 api
 docker compose exec valkey valkey-cli ping
-docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
+docker compose exec kafka sh /setup/ready.sh
 docker compose exec worker python -c "import urllib.request as u; print(u.urlopen('http://localhost:8000/health/ready').read())"
 docker compose run --rm flyway info
 docker compose run --rm flyway validate
@@ -178,6 +260,6 @@ Unit tests mock network adapters. CI repeats static checks, unit tests, frontend
 
 ## Development limits
 
-Kafka 4.1.1 runs a single KRaft broker on kafka:9092. Valkey and Kafka use private Compose networking without production authentication or ACLs. SeaweedFS 4.17 ([Apache 2.0](https://github.com/seaweedfs/seaweedfs/blob/master/LICENSE)) runs in mini mode with shared local development S3 credentials at object-storage:8333. Its container health probe checks the master. API and worker readiness additionally require successful signed S3 access. Allow persistent disk for artifacts, broker logs and the database. A TASK-01 idle Docker stats sample measured about 114 MiB for storage and 1.25 GiB for the ten containers combined, excluding Docker overhead. This is not a capacity benchmark. There is no infrastructure failover.
+Kafka 4.1.1 runs a single KRaft broker on kafka:9092. Valkey uses private Compose networking. Kafka uses SASL and ACLs over a local-only unencrypted transport. Require TLS for deployments. SeaweedFS 4.17 ([Apache 2.0](https://github.com/seaweedfs/seaweedfs/blob/master/LICENSE)) runs in mini mode with shared local development S3 credentials at object-storage:8333. Its container health probe checks the master. API and worker readiness additionally require successful signed S3 access. Allow persistent disk for artifacts, broker logs and the database. A TASK-01 idle Docker stats sample measured about 114 MiB for storage and 1.25 GiB for the ten containers combined, excluding Docker overhead. This is not a capacity benchmark. There is no infrastructure failover.
 
-Identity uses SQLAlchemy, PyJWT and argon2-cffi (MIT) and email-validator (Unlicense). Runtime libraries include FastAPI, pydantic-settings and redis-py (MIT), Uvicorn (BSD-3-Clause), asyncpg, aiokafka and boto3 (Apache-2.0), React and React Router (MIT) and Lucide (ISC). See uv.lock and frontend/package-lock.json for resolved versions.
+The registry uses confluent-kafka (Apache-2.0), semver (BSD), jsonschema and PyYAML (MIT). Identity uses SQLAlchemy, PyJWT and argon2-cffi (MIT) and email-validator (Unlicense). Runtime libraries include FastAPI, pydantic-settings and redis-py (MIT), Uvicorn (BSD-3-Clause), asyncpg, aiokafka and boto3 (Apache-2.0), React and React Router (MIT) and Lucide (ISC). See uv.lock and frontend/package-lock.json for resolved versions.

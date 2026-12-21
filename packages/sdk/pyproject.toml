@@ -2,7 +2,9 @@
 name="orchestra-sdk"
 version="0.1.0"
 requires-python=">=3.12,<3.13"
-dependencies=[]
+dependencies=["orchestra-contracts","httpx==0.28.1","pydantic==2.14.4"]
+[tool.uv.sources]
+orchestra-contracts={workspace=true}
 
 [build-system]
 requires=["hatchling==1.28.0"]

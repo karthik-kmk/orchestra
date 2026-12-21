@@ -5,6 +5,11 @@ services:
   flyway:
     environment:
       FLYWAY_URL: jdbc:postgresql://postgres:5432/orchestra_test
+  kafka:
+    volumes: !override
+      - ./infrastructure/kafka:/setup:ro
+    tmpfs:
+      - /var/lib/kafka/data:uid=1000,gid=1000
   postgres:
     environment:
       POSTGRES_DB: orchestra_test
@@ -21,6 +26,7 @@ services:
     networks: [database, default]
     volumes:
       - ./tests:/tests:ro
+      - ./examples/custom_tasks:/example:ro
     environment:
       DB_HOST: postgres
       DB_NAME: orchestra_test
@@ -31,6 +37,8 @@ services:
       CACHE_HOST: valkey
       JWT_KEY: ${JWT_KEY}
       KAFKA: kafka:9092
+      KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
+      KAFKA_WORKER_KEY: ${KAFKA_WORKER_KEY}
       STORAGE_URL: http://object-storage:8333
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}

@@ -1,0 +1,52 @@
+{
+  "name": "Number statistics",
+  "definition": {
+    "name": "Number statistics",
+    "tasks": [
+      {
+        "id": "generate_numbers",
+        "type": "demo.generate_numbers",
+        "task_version": "1.0.0",
+        "inputs": {
+          "count": 10
+        },
+        "depends_on": []
+      },
+      {
+        "id": "sum_numbers",
+        "type": "demo.sum_numbers",
+        "task_version": "1.0.0",
+        "inputs": {
+          "numbers": "${tasks.generate_numbers.output}"
+        },
+        "depends_on": [
+          "generate_numbers"
+        ]
+      },
+      {
+        "id": "count_numbers",
+        "type": "demo.count_numbers",
+        "task_version": "1.0.0",
+        "inputs": {
+          "numbers": "${tasks.generate_numbers.output}"
+        },
+        "depends_on": [
+          "generate_numbers"
+        ]
+      },
+      {
+        "id": "combine_statistics",
+        "type": "demo.combine_statistics",
+        "task_version": "1.0.0",
+        "inputs": {
+          "total": "${tasks.sum_numbers.output}",
+          "count": "${tasks.count_numbers.output}"
+        },
+        "depends_on": [
+          "sum_numbers",
+          "count_numbers"
+        ]
+      }
+    ]
+  }
+}

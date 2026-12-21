@@ -27,3 +27,20 @@ async def admin(ctx: Context, bearer: Bearer) -> Administration:
 
 
 Admin = Annotated[Administration, Depends(admin, scope="function")]
+
+
+async def reader(ctx: Context, bearer: Bearer) -> Administration:
+    await ctx.authorize(bearer.credentials if bearer else "", False)
+    return ctx
+
+
+Reader = Annotated[Administration, Depends(reader, scope="function")]
+
+
+async def editor(ctx: Reader) -> Administration:
+    if ctx.actor is None or ctx.actor.role == "OPERATOR":
+        await ctx.denied("workflow.write", 403, "FORBIDDEN")
+    return ctx
+
+
+Editor = Annotated[Administration, Depends(editor, scope="function")]

@@ -22,8 +22,15 @@ async def postgres(settings: Database, user: str) -> bool:
         await conn.close(timeout=0.5)
 
 
-async def kafka(address: str) -> bool:
-    client = AIOKafkaClient(bootstrap_servers=address, request_timeout_ms=1800)
+async def kafka(address: str, password: str) -> bool:
+    client = AIOKafkaClient(
+        bootstrap_servers=address,
+        request_timeout_ms=1800,
+        security_protocol="SASL_PLAINTEXT",
+        sasl_mechanism="PLAIN",
+        sasl_plain_username="probe",
+        sasl_plain_password=password,
+    )
     try:
         await client.bootstrap()
         return bool(client.cluster.brokers())

@@ -41,7 +41,9 @@ def health_app(
     )
     checks: dict[str, Probe] = {}
     if isinstance(settings, Broker):
-        checks["kafka"] = lambda: probes.kafka(settings.kafka)
+        checks["kafka"] = lambda: probes.kafka(
+            settings.kafka, settings.kafka_probe_password.get_secret_value()
+        )
     if isinstance(settings, Database):
         checks["postgres"] = lambda: probes.postgres(settings, "orchestra_" + service)
     if isinstance(settings, Storage):

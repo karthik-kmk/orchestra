@@ -26,6 +26,7 @@ from .auth_service import Service
 WORKER = {
     "worker:register",
     "worker:heartbeat",
+    "worker:disconnect",
     "worker:claim",
     "worker:renew",
     "worker:logs",

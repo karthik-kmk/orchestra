@@ -67,4 +67,10 @@ except HTTPError as exc:
     assert exc.code == 404
 else:
     raise AssertionError("public introspection")
+try:
+    urlopen(Request(api + "/internal/v1/workers/register", data=b"{}"), timeout=5)
+except HTTPError as exc:
+    assert exc.code == 404
+else:
+    raise AssertionError("public worker registration")
 print("Smoke checks passed")

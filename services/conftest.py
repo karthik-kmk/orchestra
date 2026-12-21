@@ -9,6 +9,9 @@ def dependencies(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     for name in (
         "DB_HOST",
         "JWT_KEY",
+        "KAFKA_PROBE_PASSWORD",
+        "KAFKA_PROVISION_PASSWORD",
+        "KAFKA_WORKER_KEY",
         "CACHE_HOST",
         "DB_PASSWORD",
         "AWS_ACCESS_KEY_ID",

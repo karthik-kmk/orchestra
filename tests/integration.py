@@ -237,6 +237,23 @@ async def main():
         )
         assert history.json()["has_more"] and password not in history.text
         assert isinstance(history.json()["items"][0]["id"], str)
+        from catalog_integration import catalog
+
+        roles = {}
+        for role in ("OPERATOR", "DEVELOPER"):
+            user_data = {
+                "email": "workflow" + role + "@example.org",
+                "password": token_hex(24),
+            }
+            await call(
+                "POST",
+                "users",
+                201,
+                json={**user_data, "role": role, "display_name": role},
+                headers=headers,
+            )
+            roles[role] = bearer((await login(user_data)).json()["access_token"])
+        await catalog(client, call, headers, roles["OPERATOR"], roles["DEVELOPER"])
         # Two administrators simultaneously dropping privileges must leave one active.
         second = dict(email="second@example.org", password=token_hex(24))
         second_user = (

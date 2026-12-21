@@ -7,6 +7,7 @@ Password = Annotated[SecretStr, Field(min_length=1)]
 
 
 class Broker(BaseSettings):
+    kafka_probe_password: Password
     kafka: str = Field(pattern=r"^[a-zA-Z0-9.-]+:[1-9][0-9]{0,4}$")
 
 

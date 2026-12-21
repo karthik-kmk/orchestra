@@ -4,6 +4,10 @@ from pydantic import Field, SecretStr
 
 class Settings(Broker, Database, Storage):
     cache_host: Host
+    workflow_node_limit: int = Field(default=500, ge=1, le=500)
+    workflow_edge_limit: int = Field(default=4000, ge=1, le=4000)
+    retry_attempt_limit: int = Field(default=100, ge=1, le=100)
+    timeout_limit: int = Field(default=86400, ge=1, le=86400)
     jwt_key: SecretStr = Field(min_length=32)
     ui_origin: str = Field(
         default="http://localhost:5173", pattern=r"^https?://[a-zA-Z0-9.-]+(:[0-9]+)?$"
@@ -13,3 +17,10 @@ class Settings(Broker, Database, Storage):
     )
     access_seconds: int = Field(default=900, ge=1, le=3600)
     session_seconds: int = Field(default=604800, ge=60, le=2592000)
+
+
+class Internal(Database):
+    kafka: str
+    kafka_provision_password: SecretStr = Field(min_length=16)
+    kafka_worker_key: SecretStr = Field(min_length=32)
+    route_limit: int = Field(default=128, ge=1, le=1000)

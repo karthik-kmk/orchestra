@@ -39,23 +39,38 @@ services:
   kafka:
     image: apache/kafka:4.1.1
     environment:
+      NODE_PASSWORD: ${KAFKA_NODE_PASSWORD:?Run setup.py --extend}
+      PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD:?Run setup.py --extend}
+      PROVISION_PASSWORD: ${KAFKA_PROVISION_PASSWORD:?Run setup.py --extend}
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:node
+      KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND: "false"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_SASL_ENABLED_MECHANISMS: PLAIN,SCRAM-SHA-256
+      KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+      KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
+      KAFKA_INTER_BROKER_LISTENER_NAME: SASL_PLAINTEXT
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENERS: SASL_PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: SASL_PLAINTEXT://kafka:9092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: SASL_PLAINTEXT:SASL_PLAINTEXT,CONTROLLER:SASL_PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
       KAFKA_LOG_DIRS: /var/lib/kafka/data
-    volumes: ["kraft:/var/lib/kafka/data"]
+    entrypoint: ["/bin/sh","/setup/start.sh"]
+    volumes:
+      - kraft:/var/lib/kafka/data
+      - ./infrastructure/kafka:/setup:ro
     healthcheck:
       <<: *check
       interval: 30s
-      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+      timeout: 25s
+      test: ["CMD","/bin/sh","/setup/ready.sh"]
 
   valkey:
     image: valkey/valkey:8.1.5-alpine
@@ -82,6 +97,7 @@ services:
     ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
     environment:
       KAFKA: kafka:9092
+      KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
       DB_HOST: postgres
       DB_NAME: ${POSTGRES_DB:-postgres}
       DB_PASSWORD: ${API_PASSWORD:?Run python scripts/setup.py}
@@ -89,6 +105,10 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Run python scripts/setup.py}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Run python scripts/setup.py}
       CACHE_HOST: valkey
+      WORKFLOW_NODE_LIMIT: ${WORKFLOW_NODE_LIMIT:-500}
+      WORKFLOW_EDGE_LIMIT: ${WORKFLOW_EDGE_LIMIT:-4000}
+      RETRY_ATTEMPT_LIMIT: ${RETRY_ATTEMPT_LIMIT:-100}
+      TIMEOUT_LIMIT: ${TIMEOUT_LIMIT:-86400}
       JWT_KEY: ${JWT_KEY:?Run python scripts/setup.py}
       UI_ORIGIN: ${UI_ORIGIN:-http://localhost:${UI_PORT:-5173}}
       API_ORIGIN: ${API_ORIGIN:-http://localhost:${API_PORT:-8000}}
@@ -100,12 +120,16 @@ services:
     build:
       context: .
       dockerfile: services/api/Dockerfile
-    networks: [database, control]
+    networks: [database, control, default]
     command: ["/app/.venv/bin/uvicorn", "orchestra_api.main:internal_app", "--factory", "--host", "0.0.0.0", "--no-access-log", "--log-level", "warning"]
     environment:
       DB_HOST: postgres
       DB_NAME: ${POSTGRES_DB:-postgres}
       DB_PASSWORD: ${API_PASSWORD:?Run python scripts/setup.py}
+      KAFKA: kafka:9092
+      KAFKA_PROVISION_PASSWORD: ${KAFKA_PROVISION_PASSWORD}
+      KAFKA_WORKER_KEY: ${KAFKA_WORKER_KEY}
+      ROUTE_LIMIT: ${ROUTE_LIMIT:-128}
     healthcheck:
       <<: *check
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/live',timeout=5)"]
@@ -117,6 +141,7 @@ services:
     networks: [default, database, control]
     environment:
       KAFKA: kafka:9092
+      KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
       DB_HOST: postgres
       DB_NAME: ${POSTGRES_DB:-postgres}
       DB_PASSWORD: ${ORCHESTRATOR_PASSWORD:?Run python scripts/setup.py}
@@ -131,6 +156,7 @@ services:
     networks: [default, database, control]
     environment:
       KAFKA: kafka:9092
+      KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
       DB_HOST: postgres
       DB_NAME: ${POSTGRES_DB:-postgres}
       DB_PASSWORD: ${SCHEDULER_PASSWORD:?Run python scripts/setup.py}
@@ -146,12 +172,22 @@ services:
     scale: 2
     environment:
       KAFKA: kafka:9092
+      KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
       STORAGE_URL: http://object-storage:8333
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Run python scripts/setup.py}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Run python scripts/setup.py}
     healthcheck:
       <<: *check
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
+
+  registration:
+    profiles: [demo-registration]
+    build:
+      context: .
+      dockerfile: packages/sdk/Dockerfile
+    networks: [control]
+    volumes: ["./examples/custom_tasks:/example:ro"]
+    command: ["/app/.venv/bin/python","/example/register.py"]
 
   frontend:
     build: ./frontend

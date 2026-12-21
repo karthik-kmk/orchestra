@@ -1,3 +1,4 @@
+import asyncio
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request
@@ -9,15 +10,18 @@ from orchestra_common.health import health_app, load
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.exceptions import HTTPException
 
-from .api.v1 import auth, users
-from .config import Settings
+from .api.v1 import auth, users, registry, workflows
+from .config import Settings, Internal
 from .repositories.identity import engine
 from .security import Passwords
 
 
 async def problem(request: Request, exc: Exception) -> JSONResponse:
     headers: dict[str, str] = {}
-    if isinstance(exc, HTTPException):
+    errors = []
+    if isinstance(exc, HTTPException) and isinstance(exc.detail, list):
+        status, code, errors = 422, "VALIDATION_ERROR", exc.detail
+    elif isinstance(exc, HTTPException):
         status = exc.status_code
         code = (
             exc.detail
@@ -31,6 +35,21 @@ async def problem(request: Request, exc: Exception) -> JSONResponse:
             headers["WWW-Authenticate"] = "Bearer"
     elif isinstance(exc, RequestValidationError):
         status, code = 422, "VALIDATION_ERROR"
+        for error in exc.errors()[:50]:
+            loc = error["loc"]
+            if error["type"] == "extra_forbidden":
+                loc = loc[:-1]
+            if "editor_layout" in loc:
+                loc = loc[: loc.index("editor_layout") + 1]
+            errors.append(
+                dict(
+                    path=".".join(map(str, loc)),
+                    code="INVALID_FIELD",
+                    message="Required field missing"
+                    if error["type"] == "missing"
+                    else "Invalid field or type",
+                )
+            )
     elif isinstance(exc, IntegrityError):
         status, code = 409, "INVALID_STATE"
     else:
@@ -43,6 +62,7 @@ async def problem(request: Request, exc: Exception) -> JSONResponse:
             code=code,
             detail=code.replace("_", " ").capitalize(),
             request_id=request.state.request_id,
+            **({"errors": errors} if errors else {}),
         ),
         status,
         headers=headers,
@@ -76,15 +96,24 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=[settings.ui_origin, settings.api_origin],
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH"],
-        allow_headers=["Authorization", "X-CSRF-Token", "X-Request-ID", "Content-Type"],
+        allow_methods=["GET", "POST", "PATCH", "PUT"],
+        expose_headers=["ETag", "Location", "X-Request-ID"],
+        allow_headers=[
+            "Authorization",
+            "X-CSRF-Token",
+            "X-Request-ID",
+            "Content-Type",
+            "If-Match",
+        ],
     )
-    for router in (auth.router, users.router):
+    for router in (auth.router, users.router, registry.router, workflows.router):
         app.include_router(router, prefix="/api/v1")
     return app
 
 
 def internal_app() -> FastAPI:
-    app = application(load(Database))
+    app = application(load(Internal))
+    app.state.provision_lock = asyncio.Lock()
+    app.include_router(registry.internal)
     app.include_router(users.internal)
     return app

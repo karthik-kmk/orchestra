@@ -39,6 +39,8 @@ services:
   kafka:
     image: apache/kafka:4.1.1
     environment:
+      API_BROKER_PASSWORD: ${KAFKA_API_PASSWORD:?Run setup.py --extend}
+      ENGINE_BROKER_PASSWORD: ${KAFKA_ORCHESTRATOR_PASSWORD:?Run setup.py --extend}
       NODE_PASSWORD: ${KAFKA_NODE_PASSWORD:?Run setup.py --extend}
       PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD:?Run setup.py --extend}
       PROVISION_PASSWORD: ${KAFKA_PROVISION_PASSWORD:?Run setup.py --extend}
@@ -69,7 +71,7 @@ services:
     healthcheck:
       <<: *check
       interval: 30s
-      timeout: 25s
+      timeout: 110s
       test: ["CMD","/bin/sh","/setup/ready.sh"]
 
   valkey:
@@ -96,6 +98,7 @@ services:
     networks: [default, database]
     ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
     environment:
+      KAFKA_SERVICE_PASSWORD: ${KAFKA_API_PASSWORD}
       KAFKA: kafka:9092
       KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
       DB_HOST: postgres
@@ -144,6 +147,8 @@ services:
       KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
       DB_HOST: postgres
       DB_NAME: ${POSTGRES_DB:-postgres}
+      KAFKA_SERVICE_PASSWORD: ${KAFKA_ORCHESTRATOR_PASSWORD}
+      CLAIM_PROOF_KEY: ${CLAIM_PROOF_KEY:?Run setup.py --extend}
       DB_PASSWORD: ${ORCHESTRATOR_PASSWORD:?Run python scripts/setup.py}
     healthcheck:
       <<: *check

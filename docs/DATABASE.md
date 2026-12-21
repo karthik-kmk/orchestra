@@ -660,7 +660,7 @@ R = SELECT; I = INSERT; U = UPDATE; D = DELETE. All unspecified operations denie
 | identity.sessions, refresh_tokens, service_credentials | RIU | — | — |
 | workflow.workflows, workflow_drafts | RIU | R workflows only | R workflows only |
 | workflow.workflow_versions | RI | R | R |
-| workflow.execution_requests | RI | R (if needed for source validation) | — |
+| workflow.execution_requests | RI | R (V011 source validation only, excluding idempotency_key and request_hash) | — |
 | registry.task_definitions, task_versions | RI | R | — |
 | registry.workers, worker_sessions | RIU | R | — |
 | registry.worker_capabilities | RI | R | — |

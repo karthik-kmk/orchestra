@@ -13,6 +13,9 @@ for key in (
     "SCHEDULER_PASSWORD",
     "ORCHESTRATOR_PASSWORD",
     "READONLY_PASSWORD",
+    "KAFKA_API_PASSWORD",
+    "KAFKA_ORCHESTRATOR_PASSWORD",
+    "CLAIM_PROOF_KEY",
     "JWT_KEY",
     "KAFKA_NODE_PASSWORD",
     "KAFKA_PROVISION_PASSWORD",
@@ -49,7 +52,7 @@ try:
         "--build",
         "--wait",
         "--wait-timeout",
-        "90",
+        "180",
         "postgres",
         "valkey",
         "kafka",
@@ -64,6 +67,7 @@ try:
     try:
         with subprocess.Popen(
             command("run", "--rm", "-T", "-e", "TEST_INTERRUPTION=1", "integration"),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
             env=env,
@@ -71,6 +75,12 @@ try:
             assert proc.stdout
             for line in proc.stdout:
                 print(line, end="")
+                if line.strip() == "PAUSE_BROKER":
+                    compose("pause", "kafka")
+                    paused = True
+                    assert proc.stdin
+                    proc.stdin.write("paused\n")
+                    proc.stdin.flush()
                 if line.strip() == "RESTORE_BROKER":
                     compose("unpause", "kafka")
                     paused = False

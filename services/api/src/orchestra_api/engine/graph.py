@@ -1,3 +1,4 @@
+from orchestra_contracts.references import REFERENCE
 import re
 from collections import deque
 from typing import Any
@@ -9,9 +10,6 @@ from pydantic import ValidationError
 from ..schemas.catalog import TaskVersion
 from ..schemas.workflow import Graph, Issue, Result, Retry
 
-REFERENCE = re.compile(
-    r"\$\{(?:workflow\.inputs|tasks\.([\w-]+)\.output)((?:\.[\w-]+)*)\}"
-)
 DEFAULT = {
     "max_attempts": 3,
     "initial_delay_seconds": 5,

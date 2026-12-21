@@ -10,7 +10,8 @@ from orchestra_common.health import health_app, load
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.exceptions import HTTPException
 
-from .api.v1 import auth, users, registry, workflows
+from .api.v1 import auth, users, registry, workflows, executions
+from orchestra_common.messaging import Publisher, broker, supervise
 from .config import Settings, Internal
 from .repositories.identity import engine
 from .security import Passwords
@@ -91,6 +92,15 @@ def application(settings: Database) -> FastAPI:
 def create_app() -> FastAPI:
     settings = load(Settings)
     app = application(settings)
+    supervise(
+        app,
+        "api",
+        outbox=Publisher(
+            app.state.engine,
+            "api",
+            broker(settings.kafka, "api", settings.kafka_service_password),
+        ).run,
+    )
     app.state.passwords = Passwords()
     app.add_middleware(
         CORSMiddleware,
@@ -104,9 +114,16 @@ def create_app() -> FastAPI:
             "X-Request-ID",
             "Content-Type",
             "If-Match",
+            "Idempotency-Key",
         ],
     )
-    for router in (auth.router, users.router, registry.router, workflows.router):
+    for router in (
+        auth.router,
+        users.router,
+        registry.router,
+        workflows.router,
+        executions.router,
+    ):
         app.include_router(router, prefix="/api/v1")
     return app
 

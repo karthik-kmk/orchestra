@@ -254,7 +254,19 @@ async def catalog(client, call, admin, operator, developer):
     )
     assert failed.json()["errors"] and "sensitive-fixture" not in failed.text
     assert (await api("GET", path + "/draft")).headers["etag"] == bad.headers["etag"]
+    from engine_integration import scenario
+
+    await scenario(
+        api, admin, operator, version, sdk, request, credential, response.capabilities
+    )
     await api("POST", path + "/archive", json={})
+    await api(
+        "POST",
+        "executions",
+        409,
+        auth={**admin, "Idempotency-Key": "archived"},
+        json={"workflow_version_id": version["id"]},
+    )
     await api("POST", path + "/versions", 409, json={})
     assert (await api("GET", path + "/versions/1")).json() == version
     request["registration_id"] = str(uuid4())

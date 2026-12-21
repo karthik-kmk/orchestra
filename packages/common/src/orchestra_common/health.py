@@ -108,6 +108,8 @@ def health_app(
             name: "ok" if ok else "unavailable"
             for name, ok in zip(checks, results, strict=True)
         }
+        if not getattr(app.state, "processing", lambda: True)():
+            states["kafka"] = "unavailable"
         failed = {name for name, state in states.items() if state != "ok"}
         required = bool(failed - {"valkey"})
         return JSONResponse(

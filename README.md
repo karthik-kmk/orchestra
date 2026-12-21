@@ -1,6 +1,6 @@
 # Orchestra
 
-Self-hosted workflow orchestration. PostgreSQL and identity are implemented. Orchestrator, Scheduler and Workers still expose foundation health checks only. The SDK, task registration and workflow publication are available. Execution and the authentication UI come later.
+Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Worker execution, scheduling and the application UI are still in development.
 
 ## Run locally in PowerShell
 
@@ -189,6 +189,35 @@ Exports contain the executable graph only. Draft layout and revision remain sepa
 
 The local single provisioning process checks ROUTE_LIMIT (default 128) against broker metadata. Topic and ACL creation can survive a database rollback. Retry with the same request to reconcile stable identifiers. No automated orphan cleanup or distributed quota across replicas is claimed. Each route uses one partition and replication factor one. The isolated integration suite pauses only its own Kafka container and verifies retry, topic and group authorization, expiry and publication races. It takes longer than the unit suite.
 
+## Execution checks
+
+For an existing checkout, run `python scripts/setup.py --extend` once to generate separate Kafka API, Kafka Orchestrator and claim proof secrets. Recreate the Kafka container with `docker compose up -d --wait kafka` to install the topic ACLs, run `docker compose run --rm flyway migrate` and rebuild the services with `docker compose up -d --build --wait`. Keep the existing volumes. V011 grants the Orchestrator read access to the seven source fields it needs for initialization and early cancellation. The idempotency key and request hash remain private to the API.
+
+Automated verification uses `uv run --locked --all-packages python tests/run_integration.py`. The disposable Compose project has its own database, broker and credentials. The four-task statistics scenario pauses Kafka during submission, reclaims a publisher reservation after acknowledgement, restarts a consumer and sends signed fixture results. Only the isolated test creates claims. It does not run task functions.
+
+### Manual verification deferred to TASK-10
+
+Use the authenticated PowerShell session and published sample from the preceding section. Swagger at http://localhost:8000/docs also accepts the access token through Authorize. Use the version UUID from publication, not the workflow UUID.
+
+```powershell
+$submitHeaders = $headers + @{'Idempotency-Key'=[guid]::NewGuid().ToString()}
+$body = @{workflow_version_id=$v1.id; inputs=@{}} | ConvertTo-Json
+$accepted = Invoke-RestMethod "$base/executions" -Headers $submitHeaders -Method Post -ContentType application/json -Body $body
+$replay = Invoke-RestMethod "$base/executions" -Headers $submitHeaders -Method Post -ContentType application/json -Body $body
+$accepted.id -eq $replay.id
+$run = "$base/executions/$($accepted.id)"
+Invoke-RestMethod $run -Headers $headers
+$tasks = (Invoke-RestMethod "$run/tasks" -Headers $headers).items
+$tasks | Select-Object node_id,status,attempt_count,wait_reason
+$root = ($tasks | Where-Object node_id -eq generate_numbers).id
+Invoke-RestMethod "$run/tasks/$root/attempts" -Headers $headers
+Invoke-RestMethod "$run/events" -Headers $headers
+```
+
+Both submissions return 202 with the same PENDING acknowledgement. Changing inputs with that key returns 409. GET /api/v1/executions shows one run. A pending read can have zero tasks until initialization. Repeat GET after the workflow enters RUNNING. The root remains READY without capacity or DISPATCHED with a compatible registration. Its attempt number stays null until claim. TASK-05 adds real execution, renewal and worker cancellation. After that, expect parallel sum and count followed by the join with total 55, count 10 and mean 5.5.
+
+For a cancellation check, submit with a fresh key while workers are offline and POST `{"reason":"manual check"}` to /api/v1/executions/{id}/cancel. Expect 202, then CANCELLED and 200 on repeat. Completed successes and failures return 409. Running work remains CANCELLING until acknowledged or recovered. TASK-06 handles due retries, expired leases and unclaimed dispatch recovery. POST /api/v1/executions/{id}/rerun with a fresh key and `{}` creates another run against the original version and inputs.
+
 ## Health and recovery
 
 All services use port 8000 inside their containers. GET /health/live checks process responsiveness. GET /health/ready runs concurrent probes with a three-second budget and shares in-flight checks. Required failure returns 503. An optional failure alone returns 200 degraded. Clients are closed after each probe and the next request checks again.
@@ -212,7 +241,7 @@ docker compose run --rm flyway info
 docker compose run --rm flyway validate
 ```
 
-Expect a matching header and JSON log ID, PONG, successful topic listing (possibly empty), worker storage and Kafka ok, and ten successful migrations. Flyway uses orchestra_migrator and migrations/sql. Repeat migrate to verify V010 is current. No application startup runs DDL.
+Expect a matching header and JSON log ID, PONG, successful topic listing (possibly empty), worker storage and Kafka ok, and eleven successful migrations. Flyway uses orchestra_migrator and migrations/sql. Repeat migrate to verify V011 is current. No application startup runs DDL.
 
 To check temporary loss, use one of postgres, kafka, object-storage or valkey at a time. Wait for recovery before repeating.
 

@@ -487,6 +487,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "pydantic-settings" },
     { name = "redis" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 
 [package.metadata]
@@ -497,6 +498,7 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.128.0" },
     { name = "pydantic-settings", specifier = "==2.12.0" },
     { name = "redis", specifier = "==7.1.0" },
+    { name = "sqlalchemy", extras = ["asyncio"], specifier = "==2.0.48" },
 ]
 
 [[package]]
@@ -522,12 +524,14 @@ version = "0.1.0"
 source = { editable = "services/orchestrator" }
 dependencies = [
     { name = "orchestra-common" },
+    { name = "orchestra-contracts" },
     { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "orchestra-common", editable = "packages/common" },
+    { name = "orchestra-contracts", editable = "packages/contracts" },
     { name = "uvicorn", specifier = "==0.40.0" },
 ]
 

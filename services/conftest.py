@@ -8,6 +8,8 @@ from orchestra_common import probes
 def dependencies(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     for name in (
         "DB_HOST",
+        "CLAIM_PROOF_KEY",
+        "KAFKA_SERVICE_PASSWORD",
         "JWT_KEY",
         "KAFKA_PROBE_PASSWORD",
         "KAFKA_PROVISION_PASSWORD",
@@ -20,6 +22,9 @@ def dependencies(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         monkeypatch.setenv(name, token_hex())
     monkeypatch.setenv("KAFKA", "kafka:9092")
     monkeypatch.setenv("STORAGE_URL", "http://storage:8333")
+    # Unit health checks isolate network loops. Integration runs the actual clients.
+    for module in ("orchestra_api.main", "orchestra_orchestrator.main"):
+        monkeypatch.setattr(module + ".supervise", lambda *args, **kwargs: None)
     mocks = {
         name: AsyncMock(return_value=True)
         for name in ("postgres", "kafka", "storage", "valkey")

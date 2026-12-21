@@ -71,6 +71,17 @@ def provision(settings: Internal, credential: UUID, routes: list[Route]) -> None
                 password.encode(),
             )
         )
+        grants.append(
+            AclBinding(
+                ResourceType.TOPIC,
+                "orchestra.task.events.v1",
+                ResourcePatternType.LITERAL,
+                "User:" + name,
+                "*",
+                AclOperation.WRITE,
+                AclPermissionType.ALLOW,
+            )
+        )
         for resource, value in [
             (ResourceType.TOPIC, route.dispatch_topic),
             (ResourceType.GROUP, route.consumer_group),

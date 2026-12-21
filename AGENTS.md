@@ -38,7 +38,7 @@ Read these files, including relevant diagrams and constraints, before implementa
 - Follow the task's scope and acceptance criteria. Ask before expanding the milestone or making significant design changes.
 - Complete automated checks and provide manual verification steps with expected behavior.
 - Never mark a task complete when required checks still fail or are unverified.
-- The user performs manual verification and commits/pushes to GitHub. Do not commit, push or open a PR unless expressly instructed.
+- Manual verification is deferred to TASK-10. Automated verification remains mandatory per milestone. The user performs final manual verification and commits/pushes to GitHub. Do not commit, push or open a PR unless expressly instructed.
 - Do not run destructive database resets, remove volumes or overwrite user data without explicit permission.
 
 ## 4. Stack and repository structure

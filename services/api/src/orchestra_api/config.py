@@ -1,8 +1,9 @@
-from orchestra_common.config import Broker, Database, Host, Storage
+from orchestra_common.config import Broker, Database, Password, Host, Storage
 from pydantic import Field, SecretStr
 
 
 class Settings(Broker, Database, Storage):
+    kafka_service_password: Password
     cache_host: Host
     workflow_node_limit: int = Field(default=500, ge=1, le=500)
     workflow_edge_limit: int = Field(default=4000, ge=1, le=4000)

@@ -2,10 +2,13 @@
 
 import os
 from secrets import token_hex
+from uuid import uuid4
 import subprocess
 
 project = "orchestra-test-" + token_hex(6)
 env = dict(os.environ, POSTGRES_DB="orchestra_test", POSTGRES_USER="postgres")
+for credential in ("ENGINE_TOKEN", "STANDARD_TOKEN", "DEMO_TOKEN"):
+    env[credential] = f"{uuid4()}.{token_hex(48)}"
 for key in (
     "POSTGRES_PASSWORD",
     "API_PASSWORD",
@@ -55,6 +58,7 @@ try:
         "180",
         "postgres",
         "valkey",
+        "object-storage",
         "kafka",
         "api-internal",
     )

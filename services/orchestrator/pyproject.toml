@@ -2,7 +2,7 @@
 name="orchestra-orchestrator"
 version="0.1.0"
 requires-python=">=3.12,<3.13"
-dependencies=["orchestra-contracts","orchestra-common","uvicorn==0.40.0"]
+dependencies=["httpx==0.28.1","orchestra-contracts","orchestra-common","uvicorn==0.40.0"]
 [tool.uv.sources]
 orchestra-contracts={workspace=true}
 orchestra-common={workspace=true}

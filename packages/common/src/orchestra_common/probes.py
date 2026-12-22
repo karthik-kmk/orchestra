@@ -44,7 +44,22 @@ async def valkey(host: str) -> bool:
         return pong if isinstance(pong, bool) else await pong
 
 
-async def storage(settings: Storage) -> bool:
+async def storage(settings: Storage | None) -> bool:
+    if settings is None:
+        import os
+        import urllib.request
+
+        def master() -> bool:
+            with urllib.request.urlopen(
+                os.getenv(
+                    "STORAGE_HEALTH_URL", "http://object-storage:9333/cluster/status"
+                ),
+                timeout=2,
+            ) as response:
+                return bool(response.status == 200)
+
+        return await asyncio.to_thread(master)
+
     def check() -> bool:
         with closing(
             boto3.session.Session().client(

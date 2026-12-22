@@ -10,9 +10,13 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, create_model
 
 class Artifacts(Protocol):
     async def upload(self, name: str, content: bytes) -> str: ...
+    async def read(self, artifact_id: UUID) -> bytes: ...
 
 
 class TaskContext(Protocol):
+    organization_id: UUID
+    attempt_number: int
+    fencing_token: str
     workflow_execution_id: UUID
     task_execution_id: UUID
     attempt_id: UUID
@@ -28,6 +32,9 @@ class Entry:
     function: Callable[..., Any]
     contract: RegisteredTask
     context_parameter: str | None
+    model: type[BaseModel]
+    data_parameter: str | None
+    output: TypeAdapter[Any]
 
 
 _registry: dict[tuple[str, str], Entry] = {}
@@ -119,7 +126,14 @@ def task(
         contract.contract_fingerprint = contract.fingerprint()
         if (name, version) in _registry:
             raise ValueError("Task name and version already registered")
-        _registry[name, version] = Entry(fn, contract, context)
+        _registry[name, version] = Entry(
+            fn,
+            contract,
+            context,
+            model,
+            next(iter(fields)) if input_schema else None,
+            TypeAdapter(result),
+        )
         return fn
 
     return decorate

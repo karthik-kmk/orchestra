@@ -523,6 +523,7 @@ name = "orchestra-orchestrator"
 version = "0.1.0"
 source = { editable = "services/orchestrator" }
 dependencies = [
+    { name = "httpx" },
     { name = "orchestra-common" },
     { name = "orchestra-contracts" },
     { name = "uvicorn" },
@@ -530,6 +531,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "orchestra-common", editable = "packages/common" },
     { name = "orchestra-contracts", editable = "packages/contracts" },
     { name = "uvicorn", specifier = "==0.40.0" },
@@ -572,13 +574,19 @@ name = "orchestra-worker"
 version = "0.1.0"
 source = { editable = "services/worker" }
 dependencies = [
+    { name = "httpx" },
     { name = "orchestra-common" },
+    { name = "orchestra-contracts" },
+    { name = "orchestra-sdk" },
     { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "orchestra-common", editable = "packages/common" },
+    { name = "orchestra-contracts", editable = "packages/contracts" },
+    { name = "orchestra-sdk", editable = "packages/sdk" },
     { name = "uvicorn", specifier = "==0.40.0" },
 ]
 

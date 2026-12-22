@@ -1,6 +1,6 @@
 # Orchestra
 
-Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Worker execution, scheduling and the application UI are still in development.
+Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Standard and custom Python workers execute published versions. Scheduling, recovery scans and the application UI remain in development.
 
 ## Run locally in PowerShell
 
@@ -14,7 +14,8 @@ docker compose exec -T postgres sh /docker-entrypoint-initdb.d/init.sh
 docker compose run --rm flyway migrate
 docker compose run --rm flyway validate
 docker compose run --rm flyway info
-docker compose up -d --build --scale worker=2 --wait --wait-timeout 120
+docker compose run --rm --build provision-workers
+docker compose up -d --build --scale worker=2 --wait --wait-timeout 200
 docker compose ps
 python tests/smoke.py
 ```
@@ -107,7 +108,26 @@ python tests/run_integration.py
 
 This command creates a unique Compose project with random test credentials, a temporary PostgreSQL and Kafka data directories and no published ports. It runs bootstrap, migrate, validate and migrate again, then exercises the public ASGI application and networked internal listener with real PostgreSQL and Valkey. It removes only its test containers and networks. The suite checks runtime privileges, constraints, rollback, rotation races, last-admin protection, rate limits, credentials and auditing. No demo accounts are inserted in the development database.
 
-## Register the example tasks
+## Run the standard and custom workers
+
+The startup sequence uses `scripts/setup.py --extend` to generate independent, untracked service, worker and signing credentials. Run `docker compose run --rm --build provision-workers` after migration on new and existing checkouts. The one-shot identity command installs digests for the Orchestrator introspection principal, the reserved builtin worker and the demo namespace worker. Repeating the command preserves existing credentials and refuses revoked ones. Keep .env private. Do not regenerate it over an existing deployment.
+
+Two standard workers start with the default profile. To execute the statistics sample, start both custom services **before publishing and submitting**. Stop any registration-only client first.
+
+```powershell
+uv sync --locked --all-packages
+docker compose --profile statistics up -d --build statistics-sum statistics-count
+docker compose --profile statistics ps
+docker compose --profile statistics logs --tail 15 statistics-sum statistics-count
+```
+
+Check `GET /api/v1/workers?status=ONLINE` with an authenticated account. Wait for statistics-sum and statistics-count. Both load [numbers_demo.py](examples/custom_tasks/numbers_demo.py) and support generation and joining. Each advertises one of the parallel branches, with concurrency one. The demo count task simulates two seconds of asynchronous latency to make overlap visible. Kafka makes no general promise of even distribution.
+
+The reusable entry point is `uv run --locked --package orchestra-worker orchestra-worker` in a deployment with network access to the internal listeners and broker. The Compose examples configure these addresses. Set WORKER_MODULES to a comma-separated list of installed modules on PYTHONPATH. WORKER_TASKS optionally selects functions by registered name. Supply a distinct WORKER_NAME per replica and a privately injected WORKER_TOKEN with all six worker scopes for the exact namespaces. Kafka accounts are limited to registered routes, result publication and session control. Workers have no database, signing, storage or broker administration secrets.
+
+Built-ins cover generation, transformation, validation, aggregation, CSV, JSON, delay, report generation and reading, CPU and I/O work and failure simulation. Conditions use the Orchestrator expression evaluator. Async functions must cooperate with cancellation. Sync tasks run in fresh Python processes with termination on cancellation or timeout and a 512 MiB address-space cap on Linux. Process isolation is not a security sandbox. Use trusted code, avoid sensitive log values, and use the stable TaskContext idempotency key for external side effects. The SDK artifact upload helper returns an ArtifactReference JSON string. Declare that schema explicitly and pass the returned reference to dependent tasks for authorized reads.
+
+### Optional registration-only inspection
 
 Follow the startup commands above after upgrading an existing checkout. The setup command preserves existing credentials and adds the missing Kafka secrets. Wait for Kafka and the internal API to be healthy.
 
@@ -193,7 +213,7 @@ The local single provisioning process checks ROUTE_LIMIT (default 128) against b
 
 For an existing checkout, run `python scripts/setup.py --extend` once to generate separate Kafka API, Kafka Orchestrator and claim proof secrets. Recreate the Kafka container with `docker compose up -d --wait kafka` to install the topic ACLs, run `docker compose run --rm flyway migrate` and rebuild the services with `docker compose up -d --build --wait`. Keep the existing volumes. V011 grants the Orchestrator read access to the seven source fields it needs for initialization and early cancellation. The idempotency key and request hash remain private to the API.
 
-Automated verification uses `uv run --locked --all-packages python tests/run_integration.py`. The disposable Compose project has its own database, broker and credentials. The four-task statistics scenario pauses Kafka during submission, reclaims a publisher reservation after acknowledgement, restarts a consumer and sends signed fixture results. Only the isolated test creates claims. It does not run task functions.
+Automated verification uses `uv run --locked --all-packages python tests/run_integration.py`. The disposable Compose project has its own database, broker and credentials. The statistics scenario pauses Kafka during submission, reclaims an acknowledged outbox reservation and restarts a consumer. Two custom worker processes run the four Python functions and a third standard worker uploads and reads a CSV through the private artifact proxy. The suite prints assignments and checks output, dependency timing, ownership, logs and artifact checksums.
 
 ### Manual verification deferred to TASK-10
 
@@ -214,9 +234,44 @@ Invoke-RestMethod "$run/tasks/$root/attempts" -Headers $headers
 Invoke-RestMethod "$run/events" -Headers $headers
 ```
 
-Both submissions return 202 with the same PENDING acknowledgement. Changing inputs with that key returns 409. GET /api/v1/executions shows one run. A pending read can have zero tasks until initialization. Repeat GET after the workflow enters RUNNING. The root remains READY without capacity or DISPATCHED with a compatible registration. Its attempt number stays null until claim. TASK-05 adds real execution, renewal and worker cancellation. After that, expect parallel sum and count followed by the join with total 55, count 10 and mean 5.5.
+Both submissions return 202 with the same PENDING acknowledgement. Changing inputs with that key returns 409. GET /api/v1/executions shows one run. A pending read can have zero tasks until initialization. Repeat GET after the workflow enters RUNNING. The root remains READY without capacity or DISPATCHED with a compatible registration. Its attempt number stays null until claim. With the custom workers online, expect parallel sum and count followed by the join with total 55, count 10 and mean 5.5.
 
 For a cancellation check, submit with a fresh key while workers are offline and POST `{"reason":"manual check"}` to /api/v1/executions/{id}/cancel. Expect 202, then CANCELLED and 200 on repeat. Completed successes and failures return 409. Running work remains CANCELLING until acknowledged or recovered. TASK-06 handles due retries, expired leases and unclaimed dispatch recovery. POST /api/v1/executions/{id}/rerun with a fresh key and `{}` creates another run against the original version and inputs.
+
+### Inspect attempts and download the built-in report
+
+After the run succeeds, match each branch's worker_session_id to the worker listing and check that the attempt IDs differ. Both branches must finish before the join starts. Logs use increasing sequence numbers and support `sequence_after` and `level` filters. The following commands reuse the authenticated variables above.
+
+```powershell
+foreach ($task in (Invoke-RestMethod "$run/tasks" -Headers $headers).items) {
+    $attempts = (Invoke-RestMethod "$run/tasks/$($task.id)/attempts" -Headers $headers).items
+    $attempts | Select-Object id,worker_session_id,attempt_number,status,claimed_at,completed_at
+    foreach ($attempt in $attempts) {
+        (Invoke-RestMethod "$base/attempts/$($attempt.id)/logs" -Headers $headers).items
+    }
+}
+$report = Get-Content -Raw examples/custom_tasks/report.json
+$wf = Invoke-RestMethod "$base/workflows" -Headers $headers -Method Post -ContentType application/json -Body $report
+$draft = Invoke-WebRequest "$base/workflows/$($wf.id)/draft" -UseBasicParsing -Headers $headers
+$match = $headers + @{'If-Match'=[string]$draft.Headers['ETag']}
+$version = Invoke-RestMethod "$base/workflows/$($wf.id)/versions" -Headers $match -Method Post -ContentType application/json -Body '{}'
+$payload = @{workflow_version_id=$version.id} | ConvertTo-Json
+$start = Invoke-RestMethod "$base/executions" -Headers ($headers + @{'Idempotency-Key'=[guid]::NewGuid().ToString()}) -Method Post -ContentType application/json -Body $payload
+$reportRun = "$base/executions/$($start.id)"
+for ($i=0; $i -lt 60; $i++) {
+    $state = Invoke-RestMethod $reportRun -Headers $headers
+    if ($state.completed_at) { break }
+    Start-Sleep 1
+}
+if ($state.status -ne 'SUCCEEDED') { throw $state.status }
+$ref = ((Invoke-RestMethod "$reportRun/tasks?node_id=report" -Headers $headers).items)[0].output
+$file = Join-Path $env:TEMP "$($ref.artifact_id).csv"
+Invoke-WebRequest "$base/artifacts/$($ref.artifact_id)/download" -UseBasicParsing -Headers $headers -OutFile $file
+(Get-Item $file).Length
+(Get-FileHash $file -Algorithm SHA256).Hash -eq $ref.checksum_sha256
+```
+
+Expect 134290 bytes and True. Inline output defaults to 65536 bytes. Larger files use explicit references, up to four uploads of 8 MiB each per result. Automatic JSON spill is unsupported. Results are retried from bounded process memory while ownership is confirmed. Cancellation cannot undo external effects. A crash can leave an expired lease, unclaimed dispatch or orphan file. Automatic recovery, due retries and orphan cleanup remain deferred.
 
 ## Health and recovery
 
@@ -227,9 +282,9 @@ All services use port 8000 inside their containers. GET /health/live checks proc
 | API | PostgreSQL SELECT 1 for metadata, Kafka metadata for commands, signed S3 ListBuckets for artifact access | Valkey PING for rate limiting and caching |
 | Orchestrator | PostgreSQL for execution state, Kafka for dispatch and results | — |
 | Scheduler | PostgreSQL for schedules, Kafka for triggers | — |
-| Worker | Kafka for dispatch and results, S3 for artifacts | — |
+| Worker | Kafka, registration and storage master availability | — |
 
-The smoke script checks every backend replica from inside its container, worker credential absence, Swagger, request IDs, public route isolation, the shell and proxy. Run after startup or recovery.
+The smoke script checks every backend replica from inside its container, worker database credential absence, Swagger, request IDs, public route isolation, the shell and proxy. Run after startup or recovery.
 
 ```powershell
 curl.exe -i -H "X-Request-ID: 95d18210-6c9f-4a83-bf36-10ce69a34234" localhost:8000/health/live
@@ -289,6 +344,6 @@ Unit tests mock network adapters. CI repeats static checks, unit tests, frontend
 
 ## Development limits
 
-Kafka 4.1.1 runs a single KRaft broker on kafka:9092. Valkey uses private Compose networking. Kafka uses SASL and ACLs over a local-only unencrypted transport. Require TLS for deployments. SeaweedFS 4.17 ([Apache 2.0](https://github.com/seaweedfs/seaweedfs/blob/master/LICENSE)) runs in mini mode with shared local development S3 credentials at object-storage:8333. Its container health probe checks the master. API and worker readiness additionally require successful signed S3 access. Allow persistent disk for artifacts, broker logs and the database. A TASK-01 idle Docker stats sample measured about 114 MiB for storage and 1.25 GiB for the ten containers combined, excluding Docker overhead. This is not a capacity benchmark. There is no infrastructure failover.
+Kafka 4.1.1 runs a single KRaft broker on kafka:9092. Valkey uses private Compose networking. Kafka uses SASL and ACLs over a local-only unencrypted transport. Require TLS for deployments. SeaweedFS 4.17 ([Apache 2.0](https://github.com/seaweedfs/seaweedfs/blob/master/LICENSE)) runs in mini mode with shared local development S3 credentials at object-storage:8333. Its container health probe checks the master. API readiness additionally checks signed S3 access. Workers check the storage master and registration loops and access files only through the Orchestrator. Allow persistent disk for artifacts, broker logs and the database. A TASK-01 idle Docker stats sample measured about 114 MiB for storage and 1.25 GiB for the ten containers combined, excluding Docker overhead. This is not a capacity benchmark. There is no infrastructure failover.
 
 The registry uses confluent-kafka (Apache-2.0), semver (BSD), jsonschema and PyYAML (MIT). Identity uses SQLAlchemy, PyJWT and argon2-cffi (MIT) and email-validator (Unlicense). Runtime libraries include FastAPI, pydantic-settings and redis-py (MIT), Uvicorn (BSD-3-Clause), asyncpg, aiokafka and boto3 (Apache-2.0), React and React Router (MIT) and Lucide (ISC). See uv.lock and frontend/package-lock.json for resolved versions.

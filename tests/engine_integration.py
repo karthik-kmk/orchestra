@@ -10,13 +10,13 @@ from aiokafka import AIOKafkaProducer, AIOKafkaConsumer
 from sqlalchemy.ext.asyncio import AsyncSession
 from orchestra_api.config import Settings
 from orchestra_api.repositories.identity import engine
-from orchestra_api.infrastructure.routing import account
 from orchestra_common.sql import Queries
 from orchestra_common.messaging import Publisher, broker
 from orchestra_contracts import events as ev
 from orchestra_orchestrator.config import Settings as EngineSettings
 from orchestra_orchestrator.main import database
-from orchestra_orchestrator.services.execution import proof
+from orchestra_orchestrator.main import create_app
+import httpx
 from orchestra_orchestrator.services.dispatch import batch
 from orchestra_orchestrator.consumers.events import GROUPS, handle, process, consume
 
@@ -60,25 +60,6 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
     (first,) = await publisher.claim()
     if os.getenv("TEST_INTERRUPTION"):
         print("RESTORE_BROKER", flush=True)
-
-    engine_publisher = Publisher(db, "orchestrator", options)
-
-    async def publish_dispatch(output, expected):
-        seen = set()
-        while rows := await engine_publisher.claim():
-            for row in rows:
-                if row["event_type"] == "task.dispatch":
-                    payload = ev.Dispatch.model_validate(row["envelope"]["payload"])
-                    route = next(
-                        r
-                        for r in routes
-                        if r.task_version_id == payload.task_version_id
-                    )
-                    assert route.dispatch_topic == row["topic"]
-                    assert str(payload.task_execution_id) == row["partition_key"]
-                    seen.add(row["partition_key"])
-                await engine_publisher.publish(output, row)
-        assert seen == expected
 
     async def deliver(message, topic=ev.COMMANDS):
         async with AsyncSession(db) as session:
@@ -145,90 +126,13 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
             "Pending, replay, rollback, reclaimed publication, duplicate starts, restart and quarantine passed",
             flush=True,
         )
+        from worker_integration import real_runs
+
+        await real_runs(api, admin, path, get, publisher)
         request.update(registration_id=str(uuid4()), concurrency=2)
         registered = await sdk.http.post("workers/register", json=request)
         assert registered.status_code == 201, registered.status_code
         sid = UUID(request["registration_id"])
-        user, password = account(
-            os.environ["KAFKA_WORKER_KEY"],
-            UUID(credential["id"]),
-            routes[0].routing_group,
-        )
-        worker = dict(
-            bootstrap_servers=cfg.kafka,
-            security_protocol="SASL_PLAINTEXT",
-            sasl_mechanism="SCRAM-SHA-256",
-            sasl_plain_username=user,
-            sasl_plain_password=password,
-        )
-        values = {
-            "generate_numbers": list(range(1, 11)),
-            "sum_numbers": 55,
-            "count_numbers": 10,
-            "combine_statistics": {"total": 55, "count": 10, "mean": 5.5},
-        }
-        async with AIOKafkaProducer(**worker, acks="all") as reports:
-            for width in (1, 2, 1):
-                await heartbeat(sdk, sid)
-                assert sum(await asyncio.gather(batch(db), batch(db))) == width
-                tasks = (await get(path + "/tasks?status=DISPATCHED"))["items"]
-                assert len(tasks) == width
-                await publish_dispatch(output, {task["id"] for task in tasks})
-                for task in tasks:
-                    url = path + "/tasks/" + task["id"]
-                    (attempt,) = (await get(url + "/attempts"))["items"]
-                    assert (
-                        attempt["attempt_number"] is None and task["attempt_count"] == 0
-                    )
-                    a = await claim(db, sid, UUID(attempt["id"]))
-                    e = first["envelope"] | dict(
-                        event_id=str(uuid4()),
-                        producer="worker",
-                        event_type="task.succeeded",
-                        payload=dict(
-                            task_execution_id=task["id"],
-                            attempt_id=attempt["id"],
-                            worker_session_id=str(sid),
-                            fencing_token="1",
-                            claim_proof=proof(key, a["organization_id"], a),
-                            finished_at=datetime.now(UTC).isoformat(),
-                            output=values[task["node_id"]],
-                        ),
-                    )
-                    if task["node_id"] == "generate_numbers":
-                        async with AsyncSession(db) as session, session.begin():
-                            await Queries(session).execute(
-                                """update execution.task_leases set acquired_at=now()-interval '1 minute',renewed_at=now()-interval '1 minute',expires_at=now()-interval '1 second' where task_attempt_id=:attempt""",
-                                attempt=a["id"],
-                            )
-                        await deliver(e | dict(event_id=str(uuid4())), ev.RESULTS)
-                        assert (await get(url))["status"] == "RUNNING"
-                        # Replace the isolated expired fixture for the happy path.
-                        async with AsyncSession(db) as session, session.begin():
-                            q = Queries(session)
-                            await q.execute(
-                                "delete from execution.task_leases where task_attempt_id=:attempt",
-                                attempt=a["id"],
-                            )
-                            await q.execute(
-                                """insert into execution.task_leases(organization_id,task_execution_id,task_attempt_id,worker_session_id,fencing_token,expires_at)
-                              values(:org,:task,:attempt,:sid,1,now()+interval '30 seconds')""",
-                                org=a["organization_id"],
-                                task=a["task_execution_id"],
-                                attempt=a["id"],
-                                sid=sid,
-                            )
-                    for bad in (dict(claim_proof="invalid"), dict(fencing_token="2")):
-                        await deliver(
-                            e | dict(event_id=str(uuid4()), payload=e["payload"] | bad),
-                            ev.RESULTS,
-                        )
-                    assert (await get(url))["status"] == "RUNNING"
-                    for _ in range(2):
-                        await reports.send_and_wait(
-                            ev.RESULTS, json.dumps(e).encode(), key=run.encode()
-                        )
-                await read(ev.RESULTS, output, width * 2)
         assert (await get(path))["status"] == "SUCCEEDED"
         history = await get(path + "/events?limit=2")
         assert history["has_more"]
@@ -252,7 +156,6 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
                 + version["id"]
             )
         )["items"][0]["id"] == run
-        await deliver(e | dict(event_id=str(uuid4())), ev.RESULTS)
         assert (await get(path))["counts"]["succeeded"] == 4
         assert await submit() == ack
         await api("POST", path + "/cancel", 409, json={})
@@ -297,6 +200,46 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
                 await deliver(cancel["envelope"])
             assert await batch(db) == 0
             assert (await get(target))["counts"]["cancelled"] == 4
+        with patch.dict(
+            os.environ,
+            DB_PASSWORD=os.environ["ORCHESTRATOR_PASSWORD"],
+            KAFKA_SERVICE_PASSWORD=os.environ["ENGINE_KAFKA_PASSWORD"],
+        ):
+            private = create_app()
+        client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(private),
+            base_url="http://orchestrator/internal/v1/attempts/",
+            headers={"Authorization": "Bearer " + credential["token"]},
+        )
+
+        async def claim(sid, attempt):
+            body = dict(worker_session_id=str(sid), dispatch_generation="1")
+            url = attempt + "/claim"
+            assert (
+                await client.post(url, json=body | {"dispatch_generation": "2"})
+            ).status_code == 409
+            assert (
+                await client.post(
+                    url,
+                    json=body,
+                    headers={"Authorization": "Bearer " + os.environ["STANDARD_TOKEN"]},
+                )
+            ).status_code == 403
+            r = await client.post(url, json=body)
+            assert r.status_code == 200, r.status_code
+            assert (await client.post(url, json=body)).json() == r.json()
+            owner = dict(worker_session_id=str(sid), fencing_token="1")
+            renew = attempt + "/renew-lease"
+            assert (
+                await client.post(renew, json=owner | {"fencing_token": "2"})
+            ).status_code == 409
+            renewed = await client.post(renew, json=owner)
+            assert renewed.status_code == 200, renewed.status_code
+            assert datetime.fromisoformat(
+                renewed.json()["lease_expires_at"]
+            ) <= datetime.fromisoformat(r.json()["deadline_at"])
+            return r.json()
+
         for mode in ("retry", "failed", "running-cancel"):
             await heartbeat(sdk, sid)
             new = (
@@ -316,13 +259,13 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
             (attempt,) = (await get(target + "/tasks/" + task["id"] + "/attempts"))[
                 "items"
             ]
-            a = await claim(db, sid, UUID(attempt["id"]))
+            a = await claim(sid, attempt["id"])
             owner = dict(
                 task_execution_id=task["id"],
                 attempt_id=attempt["id"],
                 worker_session_id=str(sid),
                 fencing_token="1",
-                claim_proof=proof(key, a["organization_id"], a),
+                claim_proof=a["claim_proof"],
                 finished_at=datetime.now(UTC).isoformat(),
             )
 
@@ -338,6 +281,12 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
                     ev.RESULTS,
                 )
 
+            valid = owner.copy()
+            for bad in ({"claim_proof": "invalid"}, {"fencing_token": "2"}):
+                owner.update(bad)
+                await report("succeeded", output=[1])
+                owner.update(valid)
+                assert (await get(target))["counts"]["running"] == 1
             if mode == "running-cancel":
                 await api("POST", target + "/cancel", 202, json={})
                 (cancel,) = await publisher.claim()
@@ -365,6 +314,28 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
                 (cancel,) = await publisher.claim()
                 await deliver(cancel["envelope"])
                 assert (await get(target))["status"] == "CANCELLED"
+            historical = dict(worker_session_id=str(sid), fencing_token="1")
+            terminal = await client.post(
+                attempt["id"] + "/renew-lease", json=historical
+            )
+            assert (
+                terminal.status_code == 409
+                and terminal.json()["code"] == "ATTEMPT_TERMINAL"
+                and terminal.json()["accepted_result"]
+            )
+            entry = dict(
+                sequence_number="0",
+                level="INFO",
+                message="password=never-echo",
+                emitted_at=datetime.now(UTC).isoformat(),
+            )
+            response = await client.post(
+                attempt["id"] + "/logs", json=historical | {"logs": [entry, entry]}
+            )
+            assert response.json() == dict(accepted=1, duplicates=1, dropped=0)
+            assert "never-echo" not in str(
+                await get("attempts/" + attempt["id"] + "/logs")
+            )
         root = version["definition"]["tasks"][0]
         graph = dict(
             name="Priority and parameters",
@@ -429,7 +400,7 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
         (high_attempt,) = (await get(target + "/tasks/" + high["id"] + "/attempts"))[
             "items"
         ]
-        claimed = await claim(db, sid, UUID(high_attempt["id"]))
+        claimed = await claim(sid, high_attempt["id"])
         await deliver(
             start["envelope"]
             | dict(
@@ -441,7 +412,7 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
                     attempt_id=high_attempt["id"],
                     worker_session_id=str(sid),
                     fencing_token="1",
-                    claim_proof=proof(key, claimed["organization_id"], claimed),
+                    claim_proof=claimed["claim_proof"],
                     finished_at=datetime.now(UTC).isoformat(),
                     output=[1, 2, 3, 4, 5],
                 ),
@@ -463,6 +434,11 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
         (cancel,) = await publisher.claim()
         await deliver(cancel["envelope"])
         assert (await get(target))["status"] == "CANCELLED"
+        await claim_race(
+            api, admin, path, get, db, publisher, deliver, sdk, sid, request, client
+        )
+        await client.aclose()
+        await private.state.engine.dispose()
         print("Priority, capacity, retry, validation and cancellation races passed")
         # Exercise two live group members and the continuous outbox loop.
         fresh = (
@@ -503,7 +479,7 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
                 loop.cancel()
             await asyncio.gather(*loops, return_exceptions=True)
         print(
-            "Signed fixture fan-out/fan-in, terminal replay and early cancellation passed"
+            "Real worker fan-out/fan-in, terminal replay and early cancellation passed"
         )
     await sdk.http.post(f"worker-sessions/{sid}/disconnect", json={})
     await public.dispose()
@@ -518,24 +494,218 @@ async def heartbeat(sdk, sid):
     ).status_code == 200
 
 
-async def claim(db, sid, attempt):
+async def claim_race(
+    api, admin, path, get, db, publisher, deliver, sdk, sid, request, client
+):
+    second = str(uuid4())
+    assert (
+        await sdk.http.post(
+            "workers/register",
+            json=request | dict(registration_id=second, worker_name="race-worker"),
+        )
+    ).status_code == 201
+    await heartbeat(sdk, sid)
+    row = (
+        await api(
+            "POST",
+            path + "/rerun",
+            202,
+            auth=admin | {"Idempotency-Key": "race-claims"},
+            json={},
+        )
+    ).json()
+    target = "executions/" + row["id"]
+    (start,) = await publisher.claim()
+    await deliver(start["envelope"])
+    assert await batch(db) == 1
+    (task,) = (await get(target + "/tasks?status=DISPATCHED"))["items"]
+    (attempt,) = (await get(target + "/tasks/" + task["id"] + "/attempts"))["items"]
+    aid = attempt["id"]
+    owners = [
+        dict(worker_session_id=str(session), dispatch_generation="1")
+        for session in (sid, second)
+    ]
+    # The same credential can register a narrower session. It must not claim other versions.
+    narrow = str(uuid4())
+    subset = [item for item in request["tasks"] if item["name"] == "demo.sum_numbers"]
+    limited = await sdk.http.post(
+        "workers/register",
+        json=request
+        | dict(worker_name="limited", registration_id=narrow, tasks=subset),
+    )
+    assert limited.status_code == 201
+    assert (
+        await client.post(
+            aid + "/claim", json=dict(worker_session_id=narrow, dispatch_generation="1")
+        )
+    ).status_code == 403
+    await sdk.http.post(f"worker-sessions/{narrow}/disconnect", json={})
+    draining = str(uuid4())
+    worker = await sdk.http.post(
+        "workers/register",
+        json=request | dict(worker_name="draining", registration_id=draining),
+    )
+    assert worker.status_code == 201
+    await api("POST", "workers/" + worker.json()["worker_id"] + "/drain", json={})
+    assert (
+        await client.post(
+            aid + "/claim",
+            json=dict(worker_session_id=draining, dispatch_generation="1"),
+        )
+    ).json()["code"] == "WORKER_DRAINING"
+    await sdk.http.post(f"worker-sessions/{draining}/disconnect", json={})
+    results = await asyncio.gather(
+        *(client.post(aid + "/claim", json=owner) for owner in owners)
+    )
+    assert sorted(r.status_code for r in results) == [200, 409]
+    winner = next(i for i, r in enumerate(results) if r.status_code == 200)
+    owner = owners[winner]
+    assert (await client.post(aid + "/claim", json=owner)).json() == results[
+        winner
+    ].json()
+    fence = dict(worker_session_id=owner["worker_session_id"], fencing_token="1")
+    upload = await client.post(
+        aid + "/artifacts",
+        params=fence,
+        headers={"Content-Type": "text/plain"},
+        content=b"orphan",
+    )
+    assert upload.status_code == 200
+    await api("GET", "artifacts/" + upload.json()["artifact_id"] + "/download", 404)
     async with AsyncSession(db) as session, session.begin():
         q = Queries(session)
-        a = await q.one(
-            """update execution.task_attempts set status='RUNNING',worker_session_id=:sid,claimed_at=now(),deadline_at=now()+interval '60 seconds',fencing_token=1,attempt_number=1 where id=:id and status='DISPATCHED' and claim_by>now() returning *""",
-            sid=sid,
-            id=attempt,
+        (lease,) = await q.rows(
+            "select * from execution.task_leases where task_attempt_id=:id",
+            id=UUID(aid),
         )
+        assert str(lease["worker_session_id"]) == owner["worker_session_id"]
         await q.execute(
-            "update execution.task_executions set status='RUNNING',state_version=state_version+1,attempt_count=1,fencing_counter=1,started_at=now() where id=:id",
-            id=a["task_execution_id"],
+            """update execution.task_leases set acquired_at=now()-interval '1 minute',renewed_at=now()-interval '1 minute',expires_at=now()-interval '1 second' where task_attempt_id=:attempt""",
+            attempt=UUID(aid),
         )
-        await q.execute(
-            """insert into execution.task_leases(organization_id,task_execution_id,task_attempt_id,worker_session_id,fencing_token,expires_at)
-    values(:org,:task,:attempt,:sid,1,now()+interval '30 seconds')""",
-            org=a["organization_id"],
-            task=a["task_execution_id"],
-            attempt=attempt,
-            sid=sid,
-        )
-        return a
+    for endpoint, body in (("claim", owner), ("renew-lease", fence)):
+        expired = await client.post(aid + "/" + endpoint, json=body)
+        assert expired.status_code == 409 and expired.json()["code"] == "LEASE_EXPIRED"
+    await deliver(
+        start["envelope"]
+        | dict(
+            event_id=str(uuid4()),
+            producer="worker",
+            event_type="task.succeeded",
+            payload=fence
+            | dict(
+                attempt_id=aid,
+                task_execution_id=task["id"],
+                finished_at=datetime.now(UTC).isoformat(),
+                claim_proof=results[winner].json()["claim_proof"],
+                output=[1],
+            ),
+        ),
+        ev.RESULTS,
+    )
+    assert (await get(target))["counts"]["running"] == 1
+    await sdk.http.post(f"worker-sessions/{second}/disconnect", json={})
+    # Separate negative fixtures exercise dispatch deadlines and the budget guard.
+    for mode in ("expired-dispatch", "exhausted", "cancelled", "superseded", "revoked"):
+        await heartbeat(sdk, sid)
+        row = (
+            await api(
+                "POST",
+                path + "/rerun",
+                202,
+                auth=admin | {"Idempotency-Key": mode},
+                json={},
+            )
+        ).json()
+        url = "executions/" + row["id"]
+        (command,) = await publisher.claim()
+        await deliver(command["envelope"])
+        assert await batch(db) == 1
+        (root,) = (await get(url + "/tasks?status=DISPATCHED"))["items"]
+        (pending,) = (await get(url + "/tasks/" + root["id"] + "/attempts"))["items"]
+        endpoint = pending["id"] + "/claim"
+        if mode == "expired-dispatch":
+            async with AsyncSession(db) as session, session.begin():
+                await Queries(session).execute(
+                    """update execution.task_attempts set dispatched_at=now()-interval '1 minute',claim_by=now()-interval '1 second' where id=:id""",
+                    id=UUID(pending["id"]),
+                )
+        elif mode == "exhausted":
+            async with AsyncSession(db) as session, session.begin():
+                await Queries(session).execute(
+                    "update execution.task_executions set attempt_count=max_attempts where id=:id",
+                    id=UUID(root["id"]),
+                )
+        elif mode in ("superseded", "revoked"):
+            service = (
+                await api(
+                    "POST",
+                    "service-credentials",
+                    201,
+                    json=dict(
+                        name=mode,
+                        principal_type="WORKER",
+                        scopes=[
+                            "worker:register",
+                            "worker:claim",
+                            "worker:renew",
+                            "worker:disconnect",
+                        ],
+                        allowed_namespaces=["demo"],
+                    ),
+                )
+            ).json()
+            auth = {"Authorization": "Bearer " + service["token"]}
+            current = str(uuid4())
+            args = request | dict(registration_id=current, worker_name=mode)
+            assert (
+                await sdk.http.post("workers/register", json=args, headers=auth)
+            ).status_code == 201
+            result = await client.post(
+                endpoint,
+                json=dict(worker_session_id=current, dispatch_generation="1"),
+                headers=auth,
+            )
+            assert result.status_code == 200
+            if mode == "superseded":
+                replacement = str(uuid4())
+                assert (
+                    await sdk.http.post(
+                        "workers/register",
+                        json=args | {"registration_id": replacement},
+                        headers=auth,
+                    )
+                ).status_code == 201
+                await sdk.http.post(
+                    f"worker-sessions/{replacement}/disconnect", headers=auth, json={}
+                )
+            else:
+                await api(
+                    "POST",
+                    "service-credentials/" + service["id"] + "/revoke",
+                    204,
+                    json={},
+                )
+            denied = await client.post(
+                pending["id"] + "/renew-lease",
+                json=dict(worker_session_id=current, fencing_token="1"),
+                headers=auth,
+            )
+            assert denied.status_code == (403 if mode == "revoked" else 409)
+            continue
+        if mode != "cancelled":
+            assert (await client.post(endpoint, json=owners[0])).json()[
+                "code"
+            ] == "STALE_DISPATCH"
+        await api("POST", url + "/cancel", 202, json={})
+        (cancel,) = await publisher.claim()
+        await deliver(cancel["envelope"])
+        assert (await client.post(endpoint, json=owners[0])).json()[
+            "code"
+        ] == "EXECUTION_CANCELLED"
+    print(
+        "Incompatible, draining, expired, exhausted, cancelled, superseded and revoked checks passed"
+    )
+    print(
+        "Exclusive claim, replay, bounded renewal, late logs, expired result and orphan denial passed"
+    )

@@ -89,6 +89,13 @@ class Execution:
                 if new == "FAILED"
                 else ev.Finished(**common)
             )
+        elif task and new == "RUNNING":
+            kind = "task.started"
+            payload = ev.Claimed(
+                **common,
+                worker_session_id=row["claimed_session"],
+                attempt_number=row["attempt_count"],
+            )
         elif new == "SKIPPED":
             kind = "task.skipped"
             payload = ev.Skipped(**common, skip_reason=reason or "INACTIVE")
@@ -244,7 +251,9 @@ class Execution:
             )
         await self.finalize()
 
-    async def result(self, r: ev.Result, key: bytes) -> None:
+    async def result(
+        self, r: ev.Result, key: bytes, verified: list[ev.ArtifactUpload] | None = None
+    ) -> None:
         t = self.tasks.get(r.task_execution_id)
         cancelling = self.parent["status"] == "CANCELLING"
         if (
@@ -273,7 +282,7 @@ class Execution:
         if isinstance(r, ev.Success):
             try:
                 validate(r.output, t["output_schema"])
-                if r.artifacts or artifact(r.output):
+                if (r.artifacts or artifact(r.output)) and not verified:
                     raise ValueError
                 output = r.output
             except (ValueError, TypeError):
@@ -288,6 +297,21 @@ class Execution:
         state = "CANCELLED" if cancelling else "FAILED" if error else "SUCCEEDED"
         guard("attempt", a["status"], state)
         await self.q.complete(a, state, output, error)
+        if state == "SUCCEEDED" and verified:
+            for item in verified:
+                await self.q.execute(
+                    """insert into execution.artifacts(organization_id,id,workflow_execution_id,task_execution_id,task_attempt_id,object_key,content_type,size_bytes,checksum_sha256)
+                values(:org,:id,:run,:task,:attempt,:key,:mime,:size,:checksum)""",
+                    org=self.q.org,
+                    id=item.artifact_id,
+                    run=self.q.run,
+                    task=t["id"],
+                    attempt=a["id"],
+                    key=item.object_key,
+                    mime=item.content_type,
+                    size=int(item.size_bytes),
+                    checksum=bytes.fromhex(item.checksum_sha256),
+                )
         fields: Row = {
             "output": output,
             "error_details": {"classification": error} if error else None,

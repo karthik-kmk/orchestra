@@ -1,3 +1,5 @@
+import asyncio
+import os
 from orchestra_sdk import task
 from pydantic import BaseModel, Field
 from typing import Annotated
@@ -21,6 +23,8 @@ def sum_numbers(numbers: list[int]) -> int:
     name="demo.count_numbers", version="1.0.0", description="Count the input integers."
 )
 async def count_numbers(numbers: list[int]) -> int:
+    # Optional bounded latency makes overlap visible during the distributed demo.
+    await asyncio.sleep(min(5, max(0, float(os.getenv("DEMO_COUNT_DELAY", "0")))))
     return len(numbers)
 
 

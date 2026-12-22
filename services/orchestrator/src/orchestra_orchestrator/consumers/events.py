@@ -11,6 +11,7 @@ from orchestra_contracts import events as ev
 from orchestra_contracts.registry import canonical, bounded
 from ..repositories.execution import Store
 from ..services.execution import Execution
+from ..services.artifacts import verify
 
 GROUPS = {
     ev.COMMANDS: "orchestra-orchestrator-commands-v1",
@@ -53,6 +54,9 @@ async def handle(
     db: AsyncSession, topic: str, partition: int, offset: int, value: bytes, key: bytes
 ) -> None:
     e, payload = decode(topic, value)
+    verified = (
+        await verify(db, e, payload, key) if isinstance(payload, ev.Success) else []
+    )
     q = Store(db, e.organization_id, e.workflow_execution_id)
     async with db.begin():
         source = await q.source()
@@ -81,7 +85,7 @@ async def handle(
             await execution.change(parent, "RUNNING")
             await execution.advance()
         else:
-            await execution.result(payload, key)
+            await execution.result(payload, key, verified)
     logging.info(
         json.dumps(
             dict(

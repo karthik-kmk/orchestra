@@ -4,9 +4,9 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY packages packages
 COPY services services
-RUN uv sync --locked --no-dev --package orchestra-api --no-editable
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --package orchestra-api --no-editable
 FROM base AS integration
-RUN uv sync --locked --package orchestra-api --package orchestra-orchestrator --package orchestra-sdk --no-editable
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --package orchestra-api --package orchestra-orchestrator --package orchestra-worker --package orchestra-sdk --no-editable
 USER 10001
 FROM base AS runtime
 USER 10001

@@ -18,6 +18,10 @@ services:
       - ./infrastructure/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
     tmpfs:
       - /var/lib/postgresql/data
+  object-storage:
+    volumes: !reset []
+    tmpfs:
+      - /data
   integration:
     build:
       context: .
@@ -37,6 +41,9 @@ services:
       CACHE_HOST: valkey
       CLAIM_PROOF_KEY: ${CLAIM_PROOF_KEY}
       KAFKA_SERVICE_PASSWORD: ${KAFKA_API_PASSWORD}
+      ENGINE_TOKEN: ${ENGINE_TOKEN}
+      STANDARD_TOKEN: ${STANDARD_TOKEN}
+      DEMO_TOKEN: ${DEMO_TOKEN}
       ENGINE_KAFKA_PASSWORD: ${KAFKA_ORCHESTRATOR_PASSWORD}
       JWT_KEY: ${JWT_KEY}
       KAFKA: kafka:9092

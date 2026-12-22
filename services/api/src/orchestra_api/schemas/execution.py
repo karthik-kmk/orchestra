@@ -1,4 +1,7 @@
 from uuid import UUID
+from datetime import datetime
+from orchestra_contracts.attempts import LogEntry, Level
+from orchestra_contracts.events import DecimalString
 from typing import Any, Literal
 from pydantic import BaseModel, Field, AwareDatetime
 from orchestra_contracts.registry import Object
@@ -127,3 +130,12 @@ class History(BaseModel):
     new_state: str | None
     details: Object
     created_at: AwareDatetime
+
+
+class LogFilters(Listing):
+    level: Level | None = None
+    sequence_after: DecimalString | None = None
+
+
+class TaskLog(LogEntry):
+    received_at: datetime

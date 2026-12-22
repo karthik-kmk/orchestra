@@ -18,7 +18,7 @@ from ...schemas.catalog import (
     TaskVersion,
     CapabilityView,
 )
-from ...services.registry import register, heartbeat
+from ...services.registry import register, heartbeat, broker_accounts
 from ...repositories.catalog import Catalog
 from ...security import Cursor
 from ..dependencies import Reader, Context, Bearer
@@ -38,6 +38,11 @@ async def registration(
     result, new = await register(ctx, bearer.credentials if bearer else "", data)
     response.status_code = 201 if new else 200
     return result
+
+
+@internal.post("/worker-sessions/{id}/broker-accounts")
+async def accounts(ctx: Context, bearer: Bearer, id: UUID) -> dict[str, dict[str, str]]:
+    return await broker_accounts(ctx, bearer.credentials if bearer else "", id)
 
 
 @internal.post("/worker-sessions/{id}/heartbeat")

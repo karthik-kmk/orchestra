@@ -79,7 +79,14 @@ async def catalog(client, call, admin, operator, developer):
     body = dict(
         name="test-worker",
         principal_type="WORKER",
-        scopes=["worker:register", "worker:heartbeat", "worker:disconnect"],
+        scopes=[
+            "worker:register",
+            "worker:heartbeat",
+            "worker:disconnect",
+            "worker:claim",
+            "worker:renew",
+            "worker:logs",
+        ],
         allowed_namespaces=["demo"],
     )
     credential = (await api("POST", "service-credentials", 201, json=body)).json()

@@ -1,4 +1,5 @@
 import argparse
+from uuid import uuid4
 from pathlib import Path
 from secrets import token_hex
 
@@ -22,4 +23,6 @@ with path.open("a" if args.extend else "x", encoding="ascii") as env:
         print(file=env)
     for key, value in settings.items():
         if key not in keys:
+            if key in ("ENGINE_TOKEN", "STANDARD_TOKEN", "DEMO_TOKEN"):
+                value = f"{uuid4()}.{token_hex(48)}"
             print(f"{key}={value or token_hex(32)}", file=env)

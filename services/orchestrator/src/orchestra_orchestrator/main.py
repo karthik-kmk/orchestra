@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncEngine
 from orchestra_common.health import health_app, load
 from orchestra_common.messaging import Publisher, broker, supervise
 from orchestra_contracts.events import COMMANDS, RESULTS
+from .api.attempts import router, ERRORS, problem
 from .config import Settings
 from .consumers.events import consume
 from .services.dispatch import run
@@ -31,6 +32,11 @@ def create_app() -> FastAPI:
     s = load(Settings)
     app = health_app("orchestrator", s)
     engine = database(s)
+    app.state.engine = engine
+    app.state.settings = s
+    app.include_router(router)
+    for error in ERRORS:
+        app.add_exception_handler(error, problem)
     options = broker(s.kafka, "orchestrator", s.kafka_service_password)
     key = s.claim_proof_key.get_secret_value().encode()
     supervise(

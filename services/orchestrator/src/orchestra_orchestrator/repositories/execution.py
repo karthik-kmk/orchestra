@@ -125,6 +125,8 @@ class Store(Queries):
                 fields.append(f"{name}=cast(:{name} as jsonb)")
                 params[name] = json.dumps(value)
             elif name in (
+                "attempt_count",
+                "fencing_counter",
                 "dispatch_generation",
                 "wait_reason",
                 "next_retry_at",

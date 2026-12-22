@@ -1,0 +1,10 @@
+{
+  "name": "Square report",
+  "definition": {
+    "name": "Square report",
+    "tasks": [
+      {"id":"report","type":"builtin.report","task_version":"1.0.0","inputs":{"rows":10000}},
+      {"id":"bytes","type":"builtin.read_report","task_version":"1.0.0","depends_on":["report"],"inputs":{"report":"${tasks.report.output}"}}
+    ]
+  }
+}

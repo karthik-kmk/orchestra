@@ -155,7 +155,9 @@ async def register(
         # Release every database lock before touching Kafka. IDs are stable across retries.
         await ctx.db.rollback()
         try:
-            await asyncio.to_thread(provision, settings, cid, result.capabilities)
+            await asyncio.to_thread(
+                provision, settings, cid, result.capabilities, result.session_id
+            )
         except CapacityError:
             raise HTTPException(503, "CAPACITY_UNAVAILABLE") from None
         except (KafkaException, TimeoutError):
@@ -197,3 +199,33 @@ async def heartbeat(
         server_time=stamp,
         heartbeat_expires_at=session.heartbeat_expires_at,
     )
+
+
+async def broker_accounts(
+    ctx: Administration, raw: str, id: UUID
+) -> dict[str, dict[str, str]]:
+    from ..infrastructure.routing import account
+
+    credential = await authenticate(ctx, raw, "worker:claim")
+    repo = Catalog(ctx.db, credential.organization_id)
+    session = await repo.session(id)
+    if (
+        not session
+        or session.status != "ONLINE"
+        or session.ended_at
+        or session.heartbeat_expires_at <= await repo.clock()
+    ):
+        raise HTTPException(409, "INVALID_STATE")
+    worker = await ctx.db.get(Worker, session.worker_id)
+    if not worker or worker.credential_id != credential.id:
+        raise HTTPException(403, "FORBIDDEN")
+    settings: Internal = ctx.req.app.state.settings
+    result = {}
+    for cap in await repo.capabilities(id):
+        username, password = account(
+            settings.kafka_worker_key.get_secret_value(),
+            credential.id,
+            cap.routing_group,
+        )
+        result[cap.routing_group] = dict(username=username, password=password)
+    return result

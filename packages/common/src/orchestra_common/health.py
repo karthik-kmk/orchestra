@@ -48,6 +48,8 @@ def health_app(
         checks["postgres"] = lambda: probes.postgres(settings, "orchestra_" + service)
     if isinstance(settings, Storage):
         checks["storage"] = lambda: probes.storage(settings)
+    elif service == "worker":
+        checks["storage"] = lambda: probes.storage(None)
     if cache_host:
         checks["valkey"] = lambda: probes.valkey(cache_host)
     logging.getLogger("aiokafka").setLevel(logging.CRITICAL)

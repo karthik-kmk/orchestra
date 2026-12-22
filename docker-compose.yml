@@ -148,6 +148,11 @@ services:
       DB_HOST: postgres
       DB_NAME: ${POSTGRES_DB:-postgres}
       KAFKA_SERVICE_PASSWORD: ${KAFKA_ORCHESTRATOR_PASSWORD}
+      ENGINE_TOKEN: ${ENGINE_TOKEN:?Run setup.py --extend}
+      STORAGE_URL: http://object-storage:8333
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      LEASE_SECONDS: ${LEASE_SECONDS:-30}
       CLAIM_PROOF_KEY: ${CLAIM_PROOF_KEY:?Run setup.py --extend}
       DB_PASSWORD: ${ORCHESTRATOR_PASSWORD:?Run python scripts/setup.py}
     healthcheck:
@@ -170,6 +175,7 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
 
   worker:
+    stop_grace_period: 25s
     build:
       context: .
       dockerfile: services/worker/Dockerfile
@@ -178,12 +184,51 @@ services:
     environment:
       KAFKA: kafka:9092
       KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
-      STORAGE_URL: http://object-storage:8333
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?Run python scripts/setup.py}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?Run python scripts/setup.py}
+      WORKER_TOKEN: ${STANDARD_TOKEN:?Run setup.py --extend}
+      RENEW_SECONDS: ${RENEW_SECONDS:-10}
     healthcheck:
       <<: *check
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
+
+  provision-workers:
+    profiles: [provision]
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    networks: [database]
+    command: ["/app/.venv/bin/python","-m","orchestra_api.provision_workers"]
+    environment:
+      DB_HOST: postgres
+      DB_NAME: ${POSTGRES_DB:-postgres}
+      DB_PASSWORD: ${API_PASSWORD}
+      ENGINE_TOKEN: ${ENGINE_TOKEN}
+      STANDARD_TOKEN: ${STANDARD_TOKEN}
+      DEMO_TOKEN: ${DEMO_TOKEN}
+
+  statistics-sum: &custom
+    profiles: [statistics]
+    build:
+      context: .
+      dockerfile: services/worker/Dockerfile
+    networks: [default]
+    stop_grace_period: 25s
+    volumes: ["./examples/custom_tasks:/example:ro"]
+    environment: &custom-env
+      PYTHONPATH: /example
+      KAFKA: kafka:9092
+      KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
+      WORKER_TOKEN: ${DEMO_TOKEN}
+      WORKER_MODULES: numbers_demo
+      WORKER_TASKS: demo.generate_numbers,demo.sum_numbers,demo.combine_statistics
+      WORKER_NAME: statistics-sum
+      CONCURRENCY: "1"
+  statistics-count:
+    <<: *custom
+    environment:
+      <<: *custom-env
+      WORKER_TASKS: demo.generate_numbers,demo.count_numbers,demo.combine_statistics
+      WORKER_NAME: statistics-count
+      DEMO_COUNT_DELAY: "2"
 
   registration:
     profiles: [demo-registration]

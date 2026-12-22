@@ -26,7 +26,9 @@ class CapacityError(Exception):
     pass
 
 
-def provision(settings: Internal, credential: UUID, routes: list[Route]) -> None:
+def provision(
+    settings: Internal, credential: UUID, routes: list[Route], session: UUID
+) -> None:
     admin = AdminClient(
         {
             "bootstrap.servers": settings.kafka,
@@ -83,6 +85,8 @@ def provision(settings: Internal, credential: UUID, routes: list[Route]) -> None
             )
         )
         for resource, value in [
+            (ResourceType.TOPIC, "orchestra.task.control.v1"),
+            (ResourceType.GROUP, f"orchestra-control-{session}"),
             (ResourceType.TOPIC, route.dispatch_topic),
             (ResourceType.GROUP, route.consumer_group),
         ]:

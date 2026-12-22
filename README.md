@@ -1,6 +1,44 @@
 # Orchestra
 
-Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Standard and custom Python workers execute published versions. The Orchestrator reconciles stalled work and retries automatically. Scheduler replicas coordinate one-time and cron runs through PostgreSQL. The application UI remains in development.
+Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Standard and custom Python workers execute published versions. The Orchestrator reconciles stalled work and retries automatically. Scheduler replicas coordinate one-time and cron runs through PostgreSQL. The browser workspace supports authoring, monitoring and administration.
+
+## Browser workspace
+
+Start the stack and bootstrap the administrator using the PowerShell sections below. Open http://localhost:5173 and sign in with that account. Keep the configured origin and browser URL consistent for cookie rotation. Access tokens stay in memory. Tabs coordinate refresh with Web Locks where available and notify each other of logout through BroadcastChannel. Only theme and navigation preferences use local storage.
+
+All three roles can inspect resources, export workflows and run, cancel or rerun executions. Developers and administrators author workflows and manage schedules. Operators and administrators can drain a worker. Administrators manage users, issue and revoke service credentials and inspect audit records. Copy an issued secret once into the deployment's secret store before dismissing it. Draining allows owned tasks to finish.
+
+### Build a statistics workflow
+
+1. After provisioning workers, run `docker compose --profile statistics up -d --build statistics-sum statistics-count`. The SDK decorators in `examples/custom_tasks/numbers_demo.py` register versioned metadata at worker startup. Check the Task Library for four online demo contracts, their schemas and supported versions.
+2. Create a workflow and add an integer parameter named `count`. Add `demo.generate_numbers` from the palette. Set its count mapping to Reference and select `${workflow.inputs.count}`.
+3. Add `demo.sum_numbers` and `demo.count_numbers`. In each inspector add generate_numbers as an upstream dependency and map numbers to its entire output. Add `demo.combine_statistics`, connect both branches and map total to the sum output and count to the count output. Optionally add a gte condition comparing the count output with the literal 1.
+4. Review retry limits and timeouts. Auto layout, save, validate and publish. Use the version selector to choose version 1 and run with count 10. The final task should show total 55, count 10 and mean 5.5. Manage exports JSON or YAML. Import creates a draft. If a revision changes, compare the server copy before reapplying local edits.
+5. Select nodes on the execution graph or use the task selector. Inspect inputs, attempts, partial logs and events. Download accepted artifacts from Output (64 MiB browser limit). Cancellation cannot undo external effects. Reruns use the pinned version.
+6. In Schedules choose a published version, inputs, an offset-qualified ONCE time or five-field CRON and IANA zone. Review overlap and misfire policies, then follow accepted occurrences to executions. The server calculates the next run. Disable or archive to stop new scheduling.
+
+### Frontend implementation and checks
+
+Feature pages under `frontend/src/features` share typed transport, React Query, React Flow and schema controls. Layout is separate from execution definitions. JSON Schema controls cover primitives, nested objects, arrays, enums, nullable values, defaults and local definitions. Use Edit JSON for complex unions and undeclared fields. Validation hints complement server validation. Collection lookups stop after ten pages of 100, with up to four concurrent version lookups. Execution detail resolves immutable version IDs through public workflow summaries.
+
+Choose Dark, Light or System in the header or open Account settings from your initials to review your role, change theme or sign out. The CSS tokens use graphite and off-white surfaces, indigo actions, cyan activity and named status badges. Active execution snapshots poll every 2.5 seconds, execution lists every 6 seconds, worker detail every 10 seconds, schedules and overview every 15 seconds, occurrences every 5 seconds and readiness every 30 seconds. Background polling pauses in hidden tabs. Terminal runs refresh details then stop interval polling. SSE is deferred to TASK-09 and manual release verification to TASK-10.
+
+```powershell
+Push-Location frontend
+npm.cmd ci
+npm.cmd run lint
+npm.cmd run typecheck
+npm.cmd test -- --run
+npm.cmd run build
+npm.cmd audit
+# If local Chrome is unavailable
+npx.cmd playwright install chromium
+Pop-Location
+uv run --locked --all-packages python scripts/frontend_contracts.py
+uv run --locked --all-packages python tests/run_integration.py --ui
+```
+
+The generator reads the local FastAPI OpenAPI document. Builds use checked-in types. The UI test uses an isolated Compose project with temporary accounts and loopback ports 15177 and 18007. Playwright writes PNGs under ignored `frontend/test-results` at widths 1440, 1024 and 390. Keep screenshots local and inspect for sensitive data before sharing. React Flow, TanStack Query, Ajv, ajv-formats, openapi-typescript and Prettier use MIT licenses. Playwright uses Apache-2.0 and @axe-core/playwright uses MPL-2.0.
 
 ## Run locally in PowerShell
 
@@ -22,7 +60,7 @@ python tests/smoke.py
 
 The setup command creates .env or appends missing keys, including JWT_KEY and READONLY_PASSWORD. It preserves existing lines. Keep this file private and backed up with persistent volumes. The local PostgreSQL database, administrator and development password are all `postgres` on loopback only. Never use these defaults in deployment. The idempotent role script creates missing roles without rotating existing credentials. Editing .env alone cannot change stored passwords. Do not share environment dumps or expanded Compose configuration.
 
-Expect eleven healthy containers. Open [Overview](http://localhost:5173) for API dependency status. Refresh to recheck. Try the Light, Dark and System buttons, then visit [/missing](http://localhost:5173/missing) and return home. [Swagger](http://localhost:8000/docs) lists public identity and health routes. Vite proxies only the two health paths to the API. No internal service is published.
+Expect eleven healthy containers. Bootstrap the administrator as described below, sign in and open [Overview](http://localhost:5173) for API dependency status. Refresh to recheck. Try the Light, Dark and System buttons, then visit [/missing](http://localhost:5173/missing) and return home. [Swagger](http://localhost:8000/docs) lists public identity and health routes. Vite proxies the public /api/v1 routes and both health paths to the API. No internal service is published.
 
 | Loopback port | Override in PowerShell before startup | Target |
 |---|---|---|

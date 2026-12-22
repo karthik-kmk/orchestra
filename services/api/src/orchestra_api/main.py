@@ -9,7 +9,16 @@ from orchestra_common.health import health_app, load
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 
-from .api.v1 import auth, users, registry, workflows, executions, outputs, schedules
+from .api.v1 import (
+    auth,
+    users,
+    registry,
+    workflows,
+    executions,
+    outputs,
+    schedules,
+    overview,
+)
 from orchestra_common.messaging import Publisher, broker, supervise
 from .config import Settings, Internal
 from .repositories.identity import engine
@@ -70,6 +79,7 @@ def create_app() -> FastAPI:
         executions.router,
         outputs.router,
         schedules.router,
+        overview.router,
     ):
         app.include_router(router, prefix="/api/v1")
     return app

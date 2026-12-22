@@ -59,6 +59,11 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
         },
     )
     await api("GET", "schedules", auth=operator)
+    await api("GET", "overview", 401, auth={})
+    stats = await get("overview")
+    assert (
+        stats["counts"]["workflows"] >= 1 and stats["counts"]["active_executions"] == 0
+    )
     await api("GET", "executions", 401, auth={})
     await api("POST", "executions", 422, auth=headers, json={**body, "inputs": []})
     if os.getenv("TEST_INTERRUPTION"):
@@ -66,6 +71,7 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
         assert input().strip() == "paused"
     ack, replay = await asyncio.gather(submit(), submit())
     assert ack == replay
+    assert (await get("overview"))["counts"]["active_executions"] == 1
     run = ack["id"]
     path = "executions/" + run
     await api(

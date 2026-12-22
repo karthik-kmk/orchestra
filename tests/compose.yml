@@ -1,4 +1,12 @@
 services:
+  statistics-sum:
+    healthcheck: &statistics-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
+      interval: 5s
+      timeout: 7s
+      retries: 30
+  statistics-count:
+    healthcheck: *statistics-health
   api-internal:
     environment:
       DB_NAME: orchestra_test

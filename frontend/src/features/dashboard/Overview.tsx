@@ -1,80 +1,102 @@
-import { useEffect, useState } from "react";
-import { Database, HardDrive, Layers, Radio, RefreshCw } from "lucide-react";
-
-const services = {
-  postgres: ["PostgreSQL", "Durable state", Database],
-  kafka: ["Kafka", "Event broker", Radio],
-  storage: ["Object storage", "Artifacts", HardDrive],
-  valkey: ["Valkey", "Optional cache", Layers],
-} as const;
-
-type Health = {
-  status: string;
-  dependencies: Record<keyof typeof services, string>;
-};
-
+import { Link } from "react-router-dom";
+import {
+  Workflow,
+  Activity,
+  Server,
+  CircleCheck,
+  CircleAlert,
+  Plus,
+  ArrowUpRight,
+} from "lucide-react";
+import { useData, type S } from "../../lib/api";
+import { useUser } from "../../lib/user";
+import { Title, Sync, State, Badge, time } from "../../components/ui";
+import { RunList } from "../executions/Executions";
 export function Overview() {
-  const [revision, refresh] = useState(0);
-  const [health, setHealth] = useState<Health | null>();
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch("/health/ready", {
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]),
-    })
-      .then(async (response) => {
-        const data: Health = await response.json();
-        if (!data.dependencies) throw Error();
-        if (!controller.signal.aborted) setHealth(data);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setHealth(null);
-      });
-    return () => controller.abort();
-  }, [revision]);
-  const status =
-    health?.status ?? (health === null ? "Connection failed" : "Checking…");
+  const q = useData<S["Overview"]>("overview", 15000),
+    u = useUser(),
+    health = useData<{ dependencies: Record<string, string> }>(
+      "/health/ready",
+      30000,
+    );
   return (
-    <section>
-      <h1>Overview</h1>
-      <p>Check the local services that support the Orchestra API.</p>
-      <article>
-        <div className="row">
-          <h2>API readiness</h2>
-          <span role="status" className={status}>
-            {status === "ok" ? "Ready" : status}
-          </span>
-          <button
-            disabled={health === undefined}
-            onClick={() => {
-              setHealth(undefined);
-              refresh(revision + 1);
-            }}
-          >
-            <RefreshCw size={15} />
-            Refresh
-          </button>
-        </div>
-        {health &&
-          (Object.keys(services) as (keyof typeof services)[]).map((key) => {
-            const [name, description, Icon] = services[key];
-            const state = health.dependencies[key];
-            return (
-              <div key={key} className="row">
-                <Icon size={21} />
-                <div>
+    <>
+      <Title name="Overview" sub="Workflow activity and infrastructure health">
+        <Sync q={q} />
+        {u.edit && (
+          <Link className="button primary" to="/workflows?new=1">
+            <Plus />
+            New workflow
+          </Link>
+        )}
+      </Title>
+      <State q={q} />
+      {q.data && (
+        <>
+          <div className="metrics">
+            {(
+              [
+                ["workflows", "Workflows", Workflow],
+                ["active_executions", "Active runs", Activity],
+                ["healthy_workers", "Healthy workers", Server],
+                ["recent_succeeded", "Succeeded", CircleCheck],
+                ["recent_failed", "Failed", CircleAlert],
+              ] as const
+            ).map(([key, name, Icon]) => (
+              <section key={key}>
+                <div className="row">
+                  <Icon />
                   {name}
-                  <small>{description}</small>
                 </div>
-                <span className={state}>
-                  {state === "ok" ? "Connected" : "Unavailable"}
-                </span>
-              </div>
-            );
-          })}
-      </article>
-      <p>
-        Workflow and task management are unavailable in this foundation build.
-      </p>
-    </section>
+                <b>{q.data.counts[key]}</b>
+                {key.startsWith("recent") && (
+                  <small>
+                    Last {q.data.recent_execution_window_seconds / 3600}h
+                  </small>
+                )}
+              </section>
+            ))}
+          </div>
+          <small>Snapshot · {time(q.data.as_of)}</small>
+        </>
+      )}
+      <div className="overview">
+        <section>
+          <div className="between">
+            <h2>Recent executions</h2>
+            <Link to="/executions">
+              View all <ArrowUpRight />
+            </Link>
+          </div>
+          <RunList compact />
+        </section>
+        <div className="stack">
+          <section>
+            <h2>API dependencies</h2>
+            <State q={health} />
+            {health.data &&
+              Object.entries(health.data.dependencies).map(([name, v]) => (
+                <div className="between rule" key={name}>
+                  {name}
+                  <Badge value={v === "ok" ? "CONNECTED" : v} />
+                </div>
+              ))}
+          </section>
+          <section>
+            <h2>Explore</h2>
+            {[
+              ["tasks", "Browse registered tasks"],
+              ["workers", "Inspect worker capacity"],
+              ["schedules", "Review schedules"],
+            ].map(([path, name]) => (
+              <Link className="between rule" key={path} to={"/" + path}>
+                {name}
+                <ArrowUpRight />
+              </Link>
+            ))}
+          </section>
+        </div>
+      </div>
+    </>
   );
 }

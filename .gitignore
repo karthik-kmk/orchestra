@@ -5,3 +5,5 @@ __pycache__/
 .*_cache/
 node_modules/
 dist/
+frontend/test-results/
+frontend/playwright-report/

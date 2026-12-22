@@ -3,6 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script>
+      document.documentElement.dataset.theme =
+        localStorage.getItem("theme") || "Dark";
+    </script>
     <title>Orchestra · Workspace</title>
   </head>
   <body style="margin: 0">

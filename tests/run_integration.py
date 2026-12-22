@@ -51,7 +51,8 @@ def compose(*args: str) -> None:
     subprocess.run(command(*args), check=True, env=env)
 
 
-smoke = sys.argv[1:] == ["--smoke"]
+ui = sys.argv[1:] == ["--ui"]
+smoke = ui or sys.argv[1:] == ["--smoke"]
 if smoke:
     env.update(
         API_PORT="18007",
@@ -98,6 +99,32 @@ try:
         )
         compose("logs", "scheduler")
         subprocess.run([sys.executable, "tests/smoke.py"], env=env, check=True)
+        if ui:
+            env.update(ADMIN_EMAIL="ui@example.com", ADMIN_PASSWORD=token_hex(24))
+            compose(
+                "exec",
+                "-T",
+                "-e",
+                "ADMIN_EMAIL",
+                "-e",
+                "ADMIN_PASSWORD",
+                "api",
+                "/app/.venv/bin/python",
+                "-m",
+                "orchestra_api.bootstrap",
+            )
+            compose(
+                "up", "-d", "--build", "--wait", "statistics-sum", "statistics-count"
+            )
+            subprocess.run(
+                ["node", "frontend/e2e/smoke.mjs"],
+                env={
+                    **os.environ,
+                    **{k: env[k] for k in ("ADMIN_EMAIL", "ADMIN_PASSWORD", "UI_PORT")},
+                },
+                check=True,
+                timeout=480,
+            )
         sys.exit(0)
     compose("build", "integration", "scheduler")
     compose("up", "-d", "--wait", "--scale", "scheduler=2", "scheduler")
@@ -189,4 +216,4 @@ try:
         if paused:
             compose("unpause", "kafka")
 finally:
-    compose("down")
+    compose("--profile", "statistics", "down")

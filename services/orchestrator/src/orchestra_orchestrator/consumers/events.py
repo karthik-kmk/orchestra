@@ -40,7 +40,12 @@ def decode(
         bounded(e.payload)
         cls = PAYLOADS[e.event_type]
         if (topic, e.producer) != (
-            (ev.COMMANDS, "api")
+            (
+                ev.COMMANDS,
+                "scheduler"
+                if cls is ev.Start and e.payload.get("trigger_type") == "SCHEDULE"
+                else "api",
+            )
             if cls in (ev.Start, ev.Cancel)
             else (ev.RESULTS, "worker")
         ):
@@ -113,9 +118,9 @@ async def process(
         try:
             envelope = ev.Envelope.model_validate_json(record.value)
             original = str(envelope.event_id)
-            # Only the API principal writes commands. Worker-supplied identifiers
+            # API and Scheduler write commands. Worker-supplied identifiers
             # alone never establish tenant ownership for a malformed result.
-            if topic == ev.COMMANDS and envelope.producer == "api":
+            if topic == ev.COMMANDS and envelope.producer in ("api", "scheduler"):
                 async with AsyncSession(engine) as session:
                     if await Store(
                         session,

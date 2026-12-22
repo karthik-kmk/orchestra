@@ -1,6 +1,6 @@
 # Orchestra
 
-Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Standard and custom Python workers execute published versions. The Orchestrator reconciles stalled work and retries automatically. Scheduling and the application UI remain in development.
+Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Standard and custom Python workers execute published versions. The Orchestrator reconciles stalled work and retries automatically. Scheduler replicas coordinate one-time and cron runs through PostgreSQL. The application UI remains in development.
 
 ## Run locally in PowerShell
 
@@ -34,7 +34,7 @@ Use the same shell for smoke tests and adjust manual URLs if overridden. Leave u
 
 ## Database and identity
 
-Flyway owns the seven application schemas and 31 base tables. Check public.flyway_schema_history in DBeaver for versions 001 through 010. Re-running migrate should report no changes. The migrator owns application objects. Log in separately as orchestra_api to check the following query. Both permission columns should be false.
+Flyway owns the seven application schemas and 31 base tables. Check public.flyway_schema_history in DBeaver for versions 001 through 013. Re-running migrate should report no changes. The migrator owns application objects. Log in separately as orchestra_api to check the following query. Both permission columns should be false.
 
 ```sql
 SELECT current_user, has_schema_privilege(current_user, 'execution', 'CREATE'),
@@ -411,3 +411,85 @@ docker compose -p $demo logs --tail 40 orchestrator
 ```
 
 Expect durable acceptance while Kafka is down. Follow the same execution ID through the task and event queries above until the join returns total 55, count 10 and mean 5.5. After the demo use `docker compose -p $demo --profile statistics down` to stop this project and leave volumes intact.
+
+## TASK-07 distributed schedules
+
+For an existing checkout run the local setup sequence above, including `python scripts/setup.py --extend`. It appends independent Scheduler RPC and Kafka secrets without replacing existing credentials. Rebuild services and let Compose recreate Kafka with the additional principal. Retain database and broker volumes. Flyway V013 exposes only accepted schedule sources to the Orchestrator and indexes the recovery scan. The API can read scheduling tables. Its private RPC key authorizes delegation to the Scheduler, which owns mutations and success audits. Scheduler Kafka access is limited to writing workflow commands. The broker still uses the local development network and SASL_PLAINTEXT. Use trusted networks.
+
+After migrations and worker provisioning, start two replicas and inspect the latest role transitions and PostgreSQL session IDs.
+
+```powershell
+docker compose up -d --build --scale worker=2 --scale scheduler=2 --wait --wait-timeout 200
+docker compose logs scheduler | Select-String 'leader|standby|leadership_lost'
+docker compose exec -T postgres psql -U postgres -d postgres -c "SELECT pid, granted FROM pg_locks WHERE locktype='advisory' AND objid=74190307"
+$env:SCHEDULER_REPLICAS = '2'
+python tests/smoke.py
+Remove-Item Env:SCHEDULER_REPLICAS
+```
+
+One dedicated session holds the lock. Both replicas can serve writes and publish outbox events. A standby can be ready. During dependency failure check `/health/live` and `/health/ready` separately. Compose DNS can briefly route a request to a failing replica. After a 503 or timeout, retry creation with identical content and ID. For an ambiguous edit or archive, refetch before retrying. Missing If-Match returns 428 and a stale revision returns 412. Conflicting IDs or active names return 409. Invalid fields, times or inputs return 422.
+
+### Manual checks deferred to TASK-10
+
+Use the sign-in example above for a fresh administrator or developer token. Choose an existing published version that accepts empty inputs and has compatible workers, such as the statistics workflow with the statistics workers running. Operators may read schedules and history.
+
+```powershell
+$base = 'http://localhost:8000/api/v1'
+$headers = @{Authorization="Bearer $($auth.access_token)"}
+$versionId = Read-Host 'Published workflow version UUID'
+$defaults = @{workflow_version_id=$versionId; inputs=@{}; overlap_policy='QUEUE'; misfire_policy='CATCH_UP'; max_catch_up=2}
+$once = $defaults + @{id=[guid]::NewGuid().ToString(); name='Statistics once'; schedule_type='ONCE'; run_at=[DateTimeOffset]::UtcNow.AddMinutes(2).ToString('o')}
+$cron = $defaults + @{id=[guid]::NewGuid().ToString(); name='Statistics every minute'; schedule_type='CRON'; cron_expression='* * * * *'; timezone='Asia/Kolkata'}
+foreach ($body in @($once,$cron)) {
+    Invoke-RestMethod "$base/schedules" -Method Post -Headers $headers -ContentType 'application/json' -Body ($body | ConvertTo-Json)
+}
+$url = "$base/schedules/$($cron.id)"
+$current = Invoke-WebRequest $url -Headers $headers -UseBasicParsing
+$guard = $headers + @{'If-Match'=[string]$current.Headers.ETag}
+Invoke-RestMethod $url -Method Patch -Headers $guard -ContentType 'application/json' -Body '{"max_catch_up":3}'
+Invoke-RestMethod "$base/schedules?enabled=true&archived=false" -Headers $headers
+```
+
+Wait for a minute boundary, then inspect the newest accepted run. An accepted execution can initially show PENDING with state version "0". Archive the schedules after observing both runs.
+
+```powershell
+$history = Invoke-RestMethod "$url/occurrences?status=ACCEPTED&limit=10" -Headers $headers
+$history.items
+$execution = "$base/executions/$($history.items[0].execution_id)"
+Invoke-RestMethod $execution -Headers $headers
+Invoke-RestMethod "$execution/tasks" -Headers $headers
+Invoke-RestMethod "$base/executions?trigger_type=SCHEDULE" -Headers $headers
+foreach ($body in @($once,$cron)) {
+    $resource = "$base/schedules/$($body.id)"
+    $current = Invoke-WebRequest $resource -Headers $headers -UseBasicParsing
+    Invoke-RestMethod $resource -Method Delete -Headers ($headers + @{'If-Match'=[string]$current.Headers.ETag})
+}
+```
+
+### Scheduling rules
+
+* ONCE requires a future offset-aware timestamp. Its cursor becomes null after processing. Editing metadata leaves an exhausted run exhausted. CRON uses minute, hour, day of month, month and day of week in an IANA zone, default UTC. Lists, ranges, numeric steps and three-letter day/month names are supported. Sunday is 0 or 7. Restricted day-of-month and weekday fields match either. Spring gaps are skipped. Repeated local minutes yield both UTC instants in order. History filters use scheduled time with inclusive from and exclusive to. History sorts by creation time and ID descending. Schedules sort by name and ID ascending.
+* Changing type requires both time fields, with null for the unused one. Changing recurrence or re-enabling cron computes the next future instant from database time. Disabled schedules suspend generation and queue release. A disabled ONCE retains its cursor and applies misfire policy on re-enable. Other edits retain the cursor. New occurrences use the latest committed configuration under the row lock. Existing snapshots keep their version, inputs, revision and execution ID. Archive disables the schedule and skips queued rows with ARCHIVED. Accepted runs continue. Repeat DELETE with the current revision returns 204.
+* The implementation defaults are a one-second poll, two-second election retry, 24 candidates per queue, 30 seconds of grace and a five-second RPC timeout. Configure SCHEDULER_POLL_SECONDS, SCHEDULER_ELECTION_SECONDS, SCHEDULE_BATCH, SCHEDULER_GRACE_SECONDS and SCHEDULER_TIMEOUT. Current slots within grace remain eligible. Older slots form a single missed window. SKIP discards it, LATEST selects the newest missed slot and CATCH_UP selects the oldest slots up to max_catch_up (1 to 100, default 10). For bounded storage and work a discarded contiguous range gets one SKIPPED/MISFIRE record at its final instant. The cursor advances past the window in the same transaction. A missed ONCE runs under LATEST or CATCH_UP and is skipped under SKIP.
+* After misfire selection, ALLOW accepts concurrent runs. SKIP records OVERLAP when another accepted execution of that schedule is active. QUEUE releases the oldest waiting snapshot after predecessors finish. Missing execution rows and cancellation in progress count as active. Occurrence uniqueness, deterministic command identity and the Orchestrator inbox protect a single committed execution identity. Kafka can redeliver and Python side effects can repeat. Task functions need idempotency.
+
+### Reproduce the automated fault tests
+
+```powershell
+uv run --locked --all-packages python -m pytest services/scheduler -q
+uv run --locked --all-packages python tests/run_integration.py --smoke
+uv run --locked --all-packages python tests/run_integration.py
+```
+
+Both Compose checks use separate random projects and temporary data. Smoke mode uses localhost ports 18007 and 15177. The full suite finds the advisory-lock holder by PostgreSQL client address, matches its container only within the test project, kills it, measures takeover and restarts it. Use that command for safe failure injection. It also terminates the leadership session, rolls back an occurrence transaction, observes a real cron boundary, backdates isolated cursors for overlap and misfire cases and pauses Kafka and the Orchestrator to test uninitialized executions and FIFO recovery. It cleans up in finally blocks. Do not inject faults into the development project.
+
+With the default polling and election settings on Docker Desktop, terminating the database session moved leadership from backend 117 to 119 in 0.204 seconds. Killing container a947a0773e2b moved leadership to backend 203 on c6489b636ded in 1.605 seconds including CLI overhead. A previous run measured 1.213 and 2.468 seconds respectively. These measurements give no availability guarantee. PostgreSQL and Kafka remain single instances in this configuration.
+
+The 2026-12-22 disposable run produced these identities. Both statistics workflows returned total 55, count 10 and mean 5.5, including after command replay.
+
+| Trigger | Scheduled UTC | Accepted UTC | Occurrence | Published command | Execution |
+|---|---|---|---|---|---|
+| ONCE | 15:18:46.106747 | 15:18:46.976821 | b21baa73-8212-54c5-9fbf-70d3b9bdf1a0 | 4784ee4e-4171-5d8b-b5a2-ca8b30b841cf | b523ab75-f9f4-5003-9489-334ebbdf9391 |
+| CRON | 15:19:00 | 15:19:00.019276 | 200ca4e8-ecb9-5d85-9a0a-e0a744bcaa48 | 88df9312-a330-53c9-8437-e1683371a7e4 | 9da55fd4-7a69-5768-9400-9a7197e1b90f |
+
+Publication resumed with command d774addb-7295-580c-8fd7-f88e13736e5d after Kafka restoration. Queued occurrence 6c058585-4df8-5914-9ff1-855d85d291ff retained its original revision, version and inputs and was accepted after the predecessor completed. An ONCE slot due while PostgreSQL was paused recovered as occurrence bccdd938-fd1d-5007-a173-11aaf92d6cdf and completed execution 4d8a0e99-a620-5f06-9b8c-3ba8607e2087. The Scheduler principal had one literal WRITE grant on orchestra.workflow.commands.v1. HTTPX 0.28.1 uses BSD-3-Clause. The tzdata 2025.3 fallback uses Apache-2.0.

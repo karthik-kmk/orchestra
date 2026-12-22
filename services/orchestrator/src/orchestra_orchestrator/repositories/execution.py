@@ -36,7 +36,8 @@ class Store(Queries):
     async def source(self) -> Row | None:
         return await self.one(
             """select r.id source_id,r.requested_by triggered_by,r.trigger_type::text trigger_type,r.inputs,r.workflow_version_id,r.accepted_at
-    from workflow.execution_requests r where organization_id=:org and id=:run""",
+    from workflow.execution_requests r where organization_id=:org and id=:run
+ union all select source_id,null::uuid,'SCHEDULE',inputs,workflow_version_id,accepted_at from scheduling.accepted_sources where organization_id=:org and id=:run""",
             org=self.org,
             run=self.run,
         )
@@ -76,6 +77,7 @@ class Store(Queries):
             await self.one(
                 """insert into execution.workflow_executions(organization_id,id,workflow_version_id,triggered_by,trigger_type,inputs,created_at)
     select organization_id,id,workflow_version_id,requested_by,trigger_type::text::execution.trigger_type,inputs,accepted_at from workflow.execution_requests where id=:run and organization_id=:org
+    union all select organization_id,id,workflow_version_id,null::uuid,'SCHEDULE'::execution.trigger_type,inputs,accepted_at from scheduling.accepted_sources where id=:run and organization_id=:org
     on conflict(id) do nothing returning id""",
                 org=self.org,
                 run=self.run,

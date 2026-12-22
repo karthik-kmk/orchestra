@@ -10,7 +10,7 @@ from pydantic import BaseModel, SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from .sql import Queries, Row
 
-type Service = Literal["api", "orchestrator"]
+type Service = Literal["api", "orchestrator", "scheduler"]
 type Loop = Callable[[], Awaitable[None]]
 
 
@@ -83,6 +83,16 @@ class Publisher:
                     key=row["partition_key"].encode(),
                 )
         except Exception:
+            logging.warning(
+                json.dumps(
+                    dict(
+                        service=self.table.split(".")[-1].removesuffix("_outbox"),
+                        event="publication_retry",
+                        event_id=str(row["id"]),
+                        attempt=row["publish_attempts"],
+                    )
+                )
+            )
             await self.finish(row, False)
             raise
         if not await self.finish(row, True):

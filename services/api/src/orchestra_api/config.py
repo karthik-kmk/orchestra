@@ -3,6 +3,8 @@ from pydantic import Field, SecretStr
 
 
 class Settings(Broker, Database, Storage):
+    scheduler_rpc_key: Password = Field(min_length=32)
+    scheduler_timeout: float = Field(5, gt=0, le=30)
     kafka_service_password: Password
     cache_host: Host
     workflow_node_limit: int = Field(default=500, ge=1, le=500)

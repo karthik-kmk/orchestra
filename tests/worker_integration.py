@@ -124,6 +124,32 @@ async def real_runs(api, admin, path, get, publisher):
         }
         by_name = {t["node_id"]: t for t in tasks}
         assert {name: t["output"] for name, t in by_name.items()} == values
+        from scheduler_integration import scheduled
+
+        sample = json.loads(Path("/example/workflow.json").read_text())
+        sample["name"] = sample["definition"]["name"] = "Scheduled statistics"
+        scheduled_workflow = (await api("POST", "workflows", 201, json=sample)).json()
+        scheduled_path = "workflows/" + scheduled_workflow["id"]
+        tag = (await api("GET", scheduled_path + "/draft")).headers["etag"]
+        pinned = (
+            await api(
+                "POST",
+                scheduled_path + "/versions",
+                201,
+                auth=admin | {"If-Match": tag},
+                json={},
+            )
+        ).json()
+        await scheduled(
+            api,
+            admin,
+            get,
+            complete,
+            pinned["id"],
+            values,
+            primary,
+            (await get(path))["workflow_version_id"],
+        )
         workers = {
             w["session_id"]: w["id"]
             for w in (await get("workers?status=ONLINE"))["items"]

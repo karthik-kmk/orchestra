@@ -39,7 +39,12 @@ Reader = Annotated[Administration, Depends(reader, scope="function")]
 
 async def editor(ctx: Reader) -> Administration:
     if ctx.actor is None or ctx.actor.role == "OPERATOR":
-        await ctx.denied("workflow.write", 403, "FORBIDDEN")
+        action = (
+            "schedule.write"
+            if ctx.req.url.path.startswith("/api/v1/schedules")
+            else "workflow.write"
+        )
+        await ctx.denied(action, 403, "FORBIDDEN")
     return ctx
 
 

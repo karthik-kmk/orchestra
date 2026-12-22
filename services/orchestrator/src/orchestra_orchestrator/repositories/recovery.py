@@ -27,6 +27,9 @@ async def candidates(
         """(select r.organization_id,r.id,null::uuid task_id from workflow.execution_requests r
         where not exists(select 1 from execution.workflow_executions w where w.id=r.id)
         order by r.accepted_at,r.id limit :n)
+        union all (select r.organization_id,r.id,null::uuid from scheduling.accepted_sources r
+        where not exists(select 1 from execution.workflow_executions w where w.id=r.id)
+        order by r.accepted_at,r.id limit :n)
         union all (select w.organization_id,w.id,null::uuid from execution.workflow_executions w
         where status in ('RUNNING','PENDING') and exists(select 1 from messaging.cancel_requests c
         where c.organization_id=w.organization_id and c.execution_key=w.id::text)

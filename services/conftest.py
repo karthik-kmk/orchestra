@@ -13,6 +13,7 @@ def dependencies(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
         "CLAIM_PROOF_KEY",
         "KAFKA_SERVICE_PASSWORD",
         "JWT_KEY",
+        "SCHEDULER_RPC_KEY",
         "KAFKA_PROBE_PASSWORD",
         "KAFKA_PROVISION_PASSWORD",
         "KAFKA_WORKER_KEY",
@@ -25,7 +26,11 @@ def dependencies(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
     monkeypatch.setenv("KAFKA", "kafka:9092")
     monkeypatch.setenv("STORAGE_URL", "http://storage:8333")
     # Unit health checks isolate network loops. Integration runs the actual clients.
-    for module in ("orchestra_api.main", "orchestra_orchestrator.main"):
+    for module in (
+        "orchestra_api.main",
+        "orchestra_scheduler.main",
+        "orchestra_orchestrator.main",
+    ):
         monkeypatch.setattr(module + ".supervise", lambda *args, **kwargs: None)
     monkeypatch.setattr("orchestra_worker.main.install", lambda *args: None)
     mocks = {

@@ -1,6 +1,7 @@
-"""Start a unique disposable Compose project without host ports or persistent data."""
+"""Disposable Compose project with temporary data. Only smoke mode publishes loopback ports."""
 
 import os
+import sys
 from secrets import token_hex
 from uuid import uuid4
 import subprocess
@@ -17,6 +18,8 @@ for key in (
     "ORCHESTRATOR_PASSWORD",
     "READONLY_PASSWORD",
     "KAFKA_API_PASSWORD",
+    "KAFKA_SCHEDULER_PASSWORD",
+    "SCHEDULER_RPC_KEY",
     "KAFKA_ORCHESTRATOR_PASSWORD",
     "CLAIM_PROOF_KEY",
     "JWT_KEY",
@@ -48,6 +51,15 @@ def compose(*args: str) -> None:
     subprocess.run(command(*args), check=True, env=env)
 
 
+smoke = sys.argv[1:] == ["--smoke"]
+if smoke:
+    env.update(
+        API_PORT="18007",
+        UI_PORT="15177",
+        COMPOSE_PROJECT_NAME=project,
+        COMPOSE_FILE=os.pathsep.join(["docker-compose.yml", "tests/compose.yml"]),
+        SCHEDULER_REPLICAS="2",
+    )
 try:
     compose(
         "up",
@@ -65,7 +77,30 @@ try:
     compose("exec", "-T", "postgres", "sh", "/docker-entrypoint-initdb.d/init.sh")
     for action in ("migrate", "validate", "migrate"):
         compose("run", "--rm", "flyway", action)
-    compose("build", "integration")
+    if smoke:
+        compose("run", "--rm", "--build", "provision-workers")
+        compose(
+            "up",
+            "-d",
+            "--build",
+            "--wait",
+            "--wait-timeout",
+            "200",
+            "--scale",
+            "scheduler=2",
+            "--scale",
+            "worker=2",
+            "api",
+            "orchestrator",
+            "scheduler",
+            "worker",
+            "frontend",
+        )
+        compose("logs", "scheduler")
+        subprocess.run([sys.executable, "tests/smoke.py"], env=env, check=True)
+        sys.exit(0)
+    compose("build", "integration", "scheduler")
+    compose("up", "-d", "--wait", "--scale", "scheduler=2", "scheduler")
     compose("pause", "kafka")
     paused = True
     faults = set()
@@ -79,6 +114,52 @@ try:
         ) as proc:
             assert proc.stdout
             for line in proc.stdout:
+                if line.strip() == "RESTART_STANDBY":
+                    compose("start", "scheduler")
+                    assert proc.stdin
+                    proc.stdin.write("done\n")
+                    proc.stdin.flush()
+                if line.strip() == "KILL_LEADER":
+                    addr = subprocess.check_output(
+                        command(
+                            "exec",
+                            "-T",
+                            "postgres",
+                            "psql",
+                            "-U",
+                            "postgres",
+                            "-d",
+                            "orchestra_test",
+                            "-Atc",
+                            "select host(client_addr) from pg_stat_activity join pg_locks using(pid) where locktype='advisory' and objid=74190307 and granted",
+                        ),
+                        env=env,
+                        text=True,
+                    ).strip()
+                    ids = subprocess.check_output(
+                        command("ps", "-q", "scheduler"), env=env, text=True
+                    ).split()
+                    assert addr and len(ids) == 2
+                    for cid in ids:
+                        ips = subprocess.check_output(
+                            [
+                                "docker",
+                                "inspect",
+                                "--format",
+                                "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+                                cid,
+                            ],
+                            text=True,
+                        ).split()
+                        if addr in ips:
+                            print("kill", cid, "replicas", ids, flush=True)
+                            subprocess.run(["docker", "kill", cid], check=True)
+                            break
+                    else:
+                        raise AssertionError(addr)
+                    assert proc.stdin
+                    proc.stdin.write("done\n")
+                    proc.stdin.flush()
                 for component in ("postgres", "object-storage", "kafka"):
                     for action in ("pause", "unpause"):
                         if line.strip() == f"FAULT {action} {component}":

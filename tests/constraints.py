@@ -77,6 +77,11 @@ async def check_database(org, user, credential):
     )
     await reject(orch, denied, "UPDATE workflow.workflows SET name='invalid'")
     await reject(scheduler, denied, "SELECT inputs FROM execution.workflow_executions")
+    await reject(
+        api, denied, "UPDATE scheduling.schedules SET enabled=false WHERE false"
+    )
+    await reject(orch, denied, "SELECT * FROM scheduling.schedule_occurrences")
+    await orch.fetch("SELECT * FROM scheduling.accepted_sources LIMIT 0")
     await scheduler.fetch(
         "SELECT organization_id,id,status FROM execution.workflow_executions"
     )
@@ -158,7 +163,7 @@ async def check_database(org, user, credential):
     await orch.execute(lease, org, task, attempt, session, 1)
     await reject(orch, duplicate, lease, org, task, attempt, session, 1)
     await scheduler.execute(
-        "INSERT INTO scheduling.schedules(organization_id,id,workflow_version_id,created_by,name,schedule_type,run_at,overlap_policy,misfire_policy) VALUES($1,$2,$3,$4,'daily','ONCE',now(),'ALLOW','SKIP')",
+        "INSERT INTO scheduling.schedules(organization_id,id,workflow_version_id,created_by,name,schedule_type,run_at,overlap_policy,misfire_policy,enabled) VALUES($1,$2,$3,$4,'daily','ONCE',now(),'ALLOW','SKIP',false)",
         org,
         schedule,
         version,

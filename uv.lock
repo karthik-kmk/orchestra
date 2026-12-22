@@ -452,6 +452,7 @@ dependencies = [
     { name = "confluent-kafka" },
     { name = "email-validator" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "orchestra-common" },
     { name = "orchestra-contracts" },
     { name = "pyjwt" },
@@ -467,6 +468,7 @@ requires-dist = [
     { name = "confluent-kafka", specifier = "==2.13.2" },
     { name = "email-validator", specifier = "==2.3.0" },
     { name = "fastapi", specifier = "==0.128.0" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "orchestra-common", editable = "packages/common" },
     { name = "orchestra-contracts", editable = "packages/contracts" },
     { name = "pyjwt", specifier = "==2.12.1" },
@@ -543,12 +545,16 @@ version = "0.1.0"
 source = { editable = "services/scheduler" }
 dependencies = [
     { name = "orchestra-common" },
+    { name = "orchestra-contracts" },
+    { name = "tzdata" },
     { name = "uvicorn" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "orchestra-common", editable = "packages/common" },
+    { name = "orchestra-contracts", editable = "packages/contracts" },
+    { name = "tzdata", specifier = "==2025.3" },
     { name = "uvicorn", specifier = "==0.40.0" },
 ]
 
@@ -950,6 +956,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ff/50/0195198eb1d75bab716bb0a813abea4cc394bfa17a92a189f021a34859af/typing_inspection-0.4.5.tar.gz", hash = "sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7", size = 81194, upload-time = "2026-11-04T14:13:23.774Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl", hash = "sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39", size = 14874, upload-time = "2026-11-04T14:13:22.616Z" },
+]
+
+[[package]]
+name = "tzdata"
+version = "2025.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5e/a7/c202b344c5ca7daf398f3b8a477eeb205cf3b6f32e7ec3a6bac0629ca975/tzdata-2025.3.tar.gz", hash = "sha256:de39c2ca5dc7b0344f2eba86f49d614019d29f060fc4ebc8a417896a620b56a7", size = 196772, upload-time = "2025-12-13T17:45:35.667Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c7/b0/003792df09decd6849a5e39c28b513c06e84436a54440380862b5aeff25d/tzdata-2025.3-py2.py3-none-any.whl", hash = "sha256:06a47e5700f3081aab02b2e513160914ff0694bce9947d6b76ebd6bf57cfc5d1", size = 348521, upload-time = "2025-12-13T17:45:33.889Z" },
 ]
 
 [[package]]

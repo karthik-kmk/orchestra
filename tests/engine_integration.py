@@ -43,6 +43,22 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
     async def get(path):
         return (await api("GET", path)).json()
 
+    await api(
+        "POST",
+        "schedules",
+        403,
+        auth=operator,
+        json={
+            "id": str(uuid4()),
+            "name": "denied",
+            "workflow_version_id": version["id"],
+            "schedule_type": "CRON",
+            "cron_expression": "* * * * *",
+            "overlap_policy": "ALLOW",
+            "misfire_policy": "SKIP",
+        },
+    )
+    await api("GET", "schedules", auth=operator)
     await api("GET", "executions", 401, auth={})
     await api("POST", "executions", 422, auth=headers, json={**body, "inputs": []})
     if os.getenv("TEST_INTERRUPTION"):

@@ -24,11 +24,17 @@ identity = compose(
     'PGPASSWORD="$POSTGRES_PASSWORD" psql -w -h 127.0.0.1 -U "$POSTGRES_USER" '
     '-d "$POSTGRES_DB" -Atc "SELECT current_database(), current_user"',
 )
-assert identity.strip() == "postgres|postgres", identity
+assert identity.strip() == os.getenv("POSTGRES_DB", "postgres") + "|postgres", identity
 
 for name in ("api", "api-internal", "worker", "scheduler", "orchestrator"):
     ids = compose("ps", "-q", name).splitlines()
-    assert len(ids) == (2 if name == "worker" else 1), name
+    assert len(ids) == (
+        2
+        if name == "worker"
+        else int(os.getenv("SCHEDULER_REPLICAS", "1"))
+        if name == "scheduler"
+        else 1
+    ), name
     for index in range(1, len(ids) + 1):
         result = compose(
             "exec",

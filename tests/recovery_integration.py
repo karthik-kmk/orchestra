@@ -1,7 +1,7 @@
 """Process and dependency faults confined to the ephemeral integration project."""
 
 import asyncio
-from datetime import datetime, UTC
+from datetime import datetime, UTC, timedelta
 import os
 import signal
 from types import SimpleNamespace
@@ -410,10 +410,35 @@ async def faults(api, admin, get, start, ready, services, primary, config, publi
         # Drive the real result handler through a failed pool checkout. Only
         # the consumer and DLQ producer are spies for this offset assertion.
         await engine.dispose()
+        schedule_id = str(uuid4())
+        due = datetime.now(UTC) + timedelta(seconds=3)
+        await api(
+            "POST",
+            "schedules",
+            201,
+            json=dict(
+                id=schedule_id,
+                name=schedule_id,
+                workflow_version_id=(await get(url))["workflow_version_id"],
+                schedule_type="ONCE",
+                run_at=due.isoformat(),
+                overlap_policy="SKIP",
+                misfire_policy="LATEST",
+            ),
+        )
         await fault("pause", "postgres")
         try:
             async with httpx.AsyncClient(
                 base_url="http://127.0.0.1:8100", timeout=8
+            ) as client:
+                assert (await client.get("/health/live")).status_code == 200
+                response = await client.get("/health/ready")
+                assert (
+                    response.status_code == 503
+                    and response.json()["dependencies"]["postgres"] == "unavailable"
+                )
+            async with httpx.AsyncClient(
+                base_url="http://scheduler:8000", timeout=8
             ) as client:
                 assert (await client.get("/health/live")).status_code == 200
                 response = await client.get("/health/ready")
@@ -442,7 +467,19 @@ async def faults(api, admin, get, start, ready, services, primary, config, publi
         await ready(8100)
         await wait(url, "SUCCEEDED", True)
         await history(url)
-        print("POSTGRES_RESTORED", flush=True)
+        schedule_path = "schedules/" + schedule_id
+        async with asyncio.timeout(40):
+            while not (slots := (await get(schedule_path + "/occurrences"))["items"]):
+                await asyncio.sleep(0.5)
+        (slot,) = slots
+        assert (
+            slot["status"] == "ACCEPTED"
+            and datetime.fromisoformat(slot["scheduled_at"]) == due
+        )
+        await wait("executions/" + slot["execution_id"], "SUCCEEDED", True)
+        assert (await get(schedule_path))["next_run_at"] is None
+        await api("DELETE", schedule_path, 204, auth=admin | {"If-Match": '"1"'})
+        print("POSTGRES_RESTORED", slot["id"], slot["execution_id"], flush=True)
         async with asyncio.timeout(60):
             while True:
                 async with AsyncSession(publisher.engine) as session:

@@ -2,7 +2,7 @@
 name="orchestra-api"
 version="0.1.0"
 requires-python=">=3.12,<3.13"
-dependencies=["orchestra-contracts","pyyaml==6.0.3","confluent-kafka==2.13.2","orchestra-common","uvicorn==0.40.0","sqlalchemy[asyncio]==2.0.48","PyJWT==2.12.1","argon2-cffi==25.1.0","email-validator==2.3.0","redis==7.1.0","fastapi==0.128.0"]
+dependencies=["httpx==0.28.1","orchestra-contracts","pyyaml==6.0.3","confluent-kafka==2.13.2","orchestra-common","uvicorn==0.40.0","sqlalchemy[asyncio]==2.0.48","PyJWT==2.12.1","argon2-cffi==25.1.0","email-validator==2.3.0","redis==7.1.0","fastapi==0.128.0"]
 [tool.uv.sources]
 orchestra-contracts={workspace=true}
 orchestra-common={workspace=true}

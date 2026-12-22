@@ -39,6 +39,7 @@ services:
   kafka:
     image: apache/kafka:4.1.1
     environment:
+      SCHEDULER_BROKER_PASSWORD: ${KAFKA_SCHEDULER_PASSWORD:?Run setup.py --extend}
       API_BROKER_PASSWORD: ${KAFKA_API_PASSWORD:?Run setup.py --extend}
       ENGINE_BROKER_PASSWORD: ${KAFKA_ORCHESTRATOR_PASSWORD:?Run setup.py --extend}
       NODE_PASSWORD: ${KAFKA_NODE_PASSWORD:?Run setup.py --extend}
@@ -98,6 +99,8 @@ services:
     networks: [default, database]
     ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
     environment:
+      SCHEDULER_RPC_KEY: ${SCHEDULER_RPC_KEY}
+      SCHEDULER_TIMEOUT: ${SCHEDULER_TIMEOUT:-5}
       KAFKA_SERVICE_PASSWORD: ${KAFKA_API_PASSWORD}
       KAFKA: kafka:9092
       KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
@@ -170,6 +173,12 @@ services:
       KAFKA_PROBE_PASSWORD: ${KAFKA_PROBE_PASSWORD}
       DB_HOST: postgres
       DB_NAME: ${POSTGRES_DB:-postgres}
+      POLL_SECONDS: ${SCHEDULER_POLL_SECONDS:-1}
+      ELECTION_SECONDS: ${SCHEDULER_ELECTION_SECONDS:-2}
+      GRACE_SECONDS: ${SCHEDULER_GRACE_SECONDS:-30}
+      SCHEDULE_BATCH: ${SCHEDULE_BATCH:-24}
+      KAFKA_SERVICE_PASSWORD: ${KAFKA_SCHEDULER_PASSWORD}
+      SCHEDULER_RPC_KEY: ${SCHEDULER_RPC_KEY}
       DB_PASSWORD: ${SCHEDULER_PASSWORD:?Run python scripts/setup.py}
     healthcheck:
       <<: *check

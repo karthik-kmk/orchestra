@@ -15,6 +15,7 @@ if [ ! -f /tmp/acl-ready ]; then
         shift 2
         /opt/kafka/bin/kafka-acls.sh --bootstrap-server kafka:9092 --command-config /tmp/node.properties --add --allow-principal "User:$principal" --operation "$operation" "$@"
     }
+    grant scheduler Write --topic orchestra.workflow.commands.v1
     grant api Write --topic orchestra.workflow.commands.v1
     grant orchestrator Read --topic orchestra.workflow.commands.v1 --topic orchestra.task.events.v1 --group orchestra-orchestrator-commands-v1 --group orchestra-orchestrator-results-v1
     grant orchestrator Write --topic orchestra.workflow.events.v1 --topic orchestra.task.control.v1 --topic orchestra.dead-letter.v1

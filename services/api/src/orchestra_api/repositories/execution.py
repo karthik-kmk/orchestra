@@ -11,9 +11,11 @@ RUNS = """select r.id,r.organization_id,r.workflow_version_id,v.workflow_id,
  array(select t.status::text from execution.task_executions t where t.workflow_execution_id=r.id) states
  from workflow.execution_requests r join workflow.workflow_versions v on v.id=r.workflow_version_id
  left join execution.workflow_executions e on e.id=r.id and e.organization_id=r.organization_id
- union all select e.id,e.organization_id,e.workflow_version_id,v.workflow_id,e.triggered_by,e.trigger_type::text,e.inputs,e.created_at,e.status::text,e.state_version::text,e.started_at,e.completed_at,e.failure_reason,
- array(select t.status::text from execution.task_executions t where t.workflow_execution_id=e.id)
- from execution.workflow_executions e join workflow.workflow_versions v on v.id=e.workflow_version_id where e.trigger_type='SCHEDULE'"""
+ union all select o.execution_id,o.organization_id,o.workflow_version_id,v.workflow_id,null::uuid,'SCHEDULE',o.inputs,o.accepted_at,
+ coalesce(e.status::text,'PENDING'),coalesce(e.state_version,0)::text,e.started_at,e.completed_at,e.failure_reason,
+ array(select t.status::text from execution.task_executions t where t.workflow_execution_id=o.execution_id)
+ from scheduling.schedule_occurrences o join workflow.workflow_versions v on v.id=o.workflow_version_id
+ left join execution.workflow_executions e on e.id=o.execution_id and e.organization_id=o.organization_id where o.status='ACCEPTED'"""
 
 
 class Executions(Queries):

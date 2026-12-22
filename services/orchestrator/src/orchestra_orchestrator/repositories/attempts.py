@@ -1,10 +1,35 @@
 from uuid import UUID
 from datetime import datetime, timedelta
 from orchestra_common.sql import Row
-from .execution import Store
+from .execution import Store, RecoveryConflict
 
 
 class Attempts(Store):
+    async def expire_lease(self, attempt: Row) -> None:
+        if not await self.one(
+            """delete from execution.task_leases
+            where task_attempt_id=:id and fencing_token=:fence
+            and (expires_at<=clock_timestamp() or :deadline<=clock_timestamp())
+            returning task_execution_id""",
+            id=attempt["id"],
+            fence=attempt["fencing_token"],
+            deadline=attempt["deadline_at"],
+        ):
+            raise RecoveryConflict("Lease conflict")
+
+    async def accepted_result(self, attempt: UUID) -> bool:
+        return bool(
+            await self.one(
+                """select 1 from execution.execution_state_events
+            where organization_id=:org and workflow_execution_id=:run
+            and task_attempt_id=:id and old_state='RUNNING' and source_event_id is not null
+            and new_state in ('SUCCEEDED','FAILED','CANCELLED','RETRY_WAIT') limit 1""",
+                org=self.org,
+                run=self.run,
+                id=attempt,
+            )
+        )
+
     async def lock_task(self, task: UUID) -> Row | None:
         return await self.one(
             """select t.*,d.name from execution.task_executions t

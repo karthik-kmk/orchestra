@@ -66,6 +66,15 @@ async def check_database(org, user, credential):
         "UPDATE registry.task_versions SET version='2'",
     ]:
         await reject(api, denied, stmt)
+    await orch.fetch(
+        "SELECT organization_id,execution_key FROM messaging.cancel_requests LIMIT 1"
+    )
+    await reject(orch, denied, "SELECT envelope FROM messaging.api_outbox")
+    await reject(
+        orch,
+        denied,
+        "UPDATE messaging.cancel_requests SET execution_key='invalid' WHERE FALSE",
+    )
     await reject(orch, denied, "UPDATE workflow.workflows SET name='invalid'")
     await reject(scheduler, denied, "SELECT inputs FROM execution.workflow_executions")
     await scheduler.fetch(

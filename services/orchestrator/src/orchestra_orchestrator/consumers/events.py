@@ -79,7 +79,7 @@ async def handle(
         if created:
             await q.populate(parent["definition"])
         execution = Execution(q, parent, await q.tasks(), e)
-        if isinstance(payload, ev.Cancel):
+        if isinstance(payload, ev.Cancel) or (created and await q.cancelled()):
             await execution.cancel()
         elif isinstance(payload, ev.Start):
             await execution.change(parent, "RUNNING")
@@ -108,19 +108,34 @@ async def process(
     except InvalidRecord:
         stamp = datetime.now(UTC).isoformat()
         original = None
+        org = run = None
+        correlation = str(uuid4())
         try:
-            original = str(ev.Envelope.model_validate_json(record.value).event_id)
-        except (ValueError, TypeError):
+            envelope = ev.Envelope.model_validate_json(record.value)
+            original = str(envelope.event_id)
+            # Only the API principal writes commands. Worker-supplied identifiers
+            # alone never establish tenant ownership for a malformed result.
+            if topic == ev.COMMANDS and envelope.producer == "api":
+                async with AsyncSession(engine) as session:
+                    if await Store(
+                        session,
+                        envelope.organization_id,
+                        envelope.workflow_execution_id,
+                    ).source():
+                        org = str(envelope.organization_id)
+                        run = str(envelope.workflow_execution_id)
+                        correlation = str(envelope.correlation_id)
+        except (ValueError, TypeError, RecursionError):
             pass
         body = dict(
             event_id=str(uuid4()),
             event_type="messaging.dead_letter",
             schema_version=1,
             producer="orchestrator",
-            organization_id=None,
-            correlation_id=str(uuid4()),
+            organization_id=org,
+            correlation_id=correlation,
             causation_id=original,
-            workflow_execution_id=None,
+            workflow_execution_id=run,
             occurred_at=stamp,
             traceparent=None,
             payload=dict(
@@ -128,7 +143,7 @@ async def process(
                 source_partition=record.partition,
                 source_offset=str(record.offset),
                 original_event_id=original,
-                original_key=None,
+                original_key=run if run and record.key == run.encode() else None,
                 consumer_name=GROUPS[topic],
                 error_code="INVALID_RECORD",
                 error_message="Invalid envelope, payload or source",
@@ -137,7 +152,24 @@ async def process(
             ),
         )
         async with asyncio.timeout(10):
-            await producer.send_and_wait(ev.DLQ, canonical(body))
+            await producer.send_and_wait(
+                ev.DLQ,
+                canonical(body),
+                key=(run or original or str(body["event_id"])).encode(),
+            )
+        logging.warning(
+            json.dumps(
+                dict(
+                    service="orchestrator",
+                    event="messaging.dead_letter",
+                    correlation_id=correlation,
+                    execution_id=run,
+                    topic=topic,
+                    partition=record.partition,
+                    offset=record.offset,
+                )
+            )
+        )
     # One in-flight record per consumer. Any error closes this consumer before another fetch.
     await consumer.commit({TopicPartition(topic, record.partition): record.offset + 1})
 

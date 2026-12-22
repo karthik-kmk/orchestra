@@ -1,6 +1,6 @@
 # Orchestra
 
-Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Standard and custom Python workers execute published versions. Scheduling, recovery scans and the application UI remain in development.
+Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Standard and custom Python workers execute published versions. The Orchestrator reconciles stalled work and retries automatically. Scheduling and the application UI remain in development.
 
 ## Run locally in PowerShell
 
@@ -211,7 +211,7 @@ The local single provisioning process checks ROUTE_LIMIT (default 128) against b
 
 ## Execution checks
 
-For an existing checkout, run `python scripts/setup.py --extend` once to generate separate Kafka API, Kafka Orchestrator and claim proof secrets. Recreate the Kafka container with `docker compose up -d --wait kafka` to install the topic ACLs, run `docker compose run --rm flyway migrate` and rebuild the services with `docker compose up -d --build --wait`. Keep the existing volumes. V011 grants the Orchestrator read access to the seven source fields it needs for initialization and early cancellation. The idempotency key and request hash remain private to the API.
+For an existing checkout, run `python scripts/setup.py --extend` once to generate separate Kafka API, Kafka Orchestrator and claim proof secrets. Recreate the Kafka container with `docker compose up -d --wait kafka` to install the topic ACLs, run `docker compose run --rm flyway migrate` and rebuild the services with `docker compose up -d --build --wait`. Keep the existing volumes. V011 grants the Orchestrator read access to the seven source fields it needs for initialization and early cancellation. V012 exposes only the organization and execution key for durable API cancellation commands through messaging.cancel_requests. The idempotency key, request hash and API outbox payloads remain private to the API.
 
 Automated verification uses `uv run --locked --all-packages python tests/run_integration.py`. The disposable Compose project has its own database, broker and credentials. The statistics scenario pauses Kafka during submission, reclaims an acknowledged outbox reservation and restarts a consumer. Two custom worker processes run the four Python functions and a third standard worker uploads and reads a CSV through the private artifact proxy. The suite prints assignments and checks output, dependency timing, ownership, logs and artifact checksums.
 
@@ -236,7 +236,7 @@ Invoke-RestMethod "$run/events" -Headers $headers
 
 Both submissions return 202 with the same PENDING acknowledgement. Changing inputs with that key returns 409. GET /api/v1/executions shows one run. A pending read can have zero tasks until initialization. Repeat GET after the workflow enters RUNNING. The root remains READY without capacity or DISPATCHED with a compatible registration. Its attempt number stays null until claim. With the custom workers online, expect parallel sum and count followed by the join with total 55, count 10 and mean 5.5.
 
-For a cancellation check, submit with a fresh key while workers are offline and POST `{"reason":"manual check"}` to /api/v1/executions/{id}/cancel. Expect 202, then CANCELLED and 200 on repeat. Completed successes and failures return 409. Running work remains CANCELLING until acknowledged or recovered. TASK-06 handles due retries, expired leases and unclaimed dispatch recovery. POST /api/v1/executions/{id}/rerun with a fresh key and `{}` creates another run against the original version and inputs.
+For a cancellation check, submit with a fresh key while workers are offline and POST `{"reason":"manual check"}` to /api/v1/executions/{id}/cancel. Expect 202, then CANCELLED and 200 on repeat. Completed successes and failures return 409. Running work remains CANCELLING until acknowledged or recovered. The reconciler handles due retries, expired leases and unclaimed dispatch recovery. POST /api/v1/executions/{id}/rerun with a fresh key and `{}` creates another run against the original version and inputs.
 
 ### Inspect attempts and download the built-in report
 
@@ -296,7 +296,7 @@ docker compose run --rm flyway info
 docker compose run --rm flyway validate
 ```
 
-Expect a matching header and JSON log ID, PONG, successful topic listing (possibly empty), worker storage and Kafka ok, and eleven successful migrations. Flyway uses orchestra_migrator and migrations/sql. Repeat migrate to verify V011 is current. No application startup runs DDL.
+Expect a matching header and JSON log ID, PONG, successful topic listing (possibly empty), worker storage and Kafka ok, and twelve successful migrations. Flyway uses orchestra_migrator and migrations/sql. Repeat migrate to verify V012 is current. No application startup runs DDL.
 
 To check temporary loss, use one of postgres, kafka, object-storage or valkey at a time. Wait for recovery before repeating.
 
@@ -347,3 +347,67 @@ Unit tests mock network adapters. CI repeats static checks, unit tests, frontend
 Kafka 4.1.1 runs a single KRaft broker on kafka:9092. Valkey uses private Compose networking. Kafka uses SASL and ACLs over a local-only unencrypted transport. Require TLS for deployments. SeaweedFS 4.17 ([Apache 2.0](https://github.com/seaweedfs/seaweedfs/blob/master/LICENSE)) runs in mini mode with shared local development S3 credentials at object-storage:8333. Its container health probe checks the master. API readiness additionally checks signed S3 access. Workers check the storage master and registration loops and access files only through the Orchestrator. Allow persistent disk for artifacts, broker logs and the database. A TASK-01 idle Docker stats sample measured about 114 MiB for storage and 1.25 GiB for the ten containers combined, excluding Docker overhead. This is not a capacity benchmark. There is no infrastructure failover.
 
 The registry uses confluent-kafka (Apache-2.0), semver (BSD), jsonschema and PyYAML (MIT). Identity uses SQLAlchemy, PyJWT and argon2-cffi (MIT) and email-validator (Unlicense). Runtime libraries include FastAPI, pydantic-settings and redis-py (MIT), Uvicorn (BSD-3-Clause), asyncpg, aiokafka and boto3 (Apache-2.0), React and React Router (MIT) and Lucide (ISC). See uv.lock and frontend/package-lock.json for resolved versions.
+
+## Reliability and recovery
+
+Run migrations through V012 before starting the new Orchestrator. Every replica scans independently on startup and then waits `RECONCILIATION_SECONDS` (default 5, range 0.2 to 300) between completed scans. Each scan takes up to 16 candidates from each due queue plus a rotating window of 16 active workflows. PostgreSQL time under the workflow lock decides eligibility. The ordinary READY dispatcher still checks compatible capacity. Defaults are a 30 second claim window, 30 second lease, 10 second renewal, 5 second worker heartbeat and 15 second heartbeat expiry. Heartbeat loss alone cannot transfer an unexpired lease.
+
+A missed claim becomes SUPERSEDED without spending an attempt. An expired running lease becomes LOST, or TIMED_OUT when the deadline has passed. Cancellation wins when the parent is already CANCELLING. Otherwise retryable failures, infrastructure failures, timeouts and worker loss use the published attempt budget. The default includes the first claim and allows three attempts total. Backoff starts at five seconds and doubles to a maximum of 60 seconds. Full jitter draws uniformly from zero to the capped delay. The transaction stores the chosen due time once. A retry keeps the logical task ID and uses a fresh generation, attempt ID and higher fence. Validation and permanent errors fail immediately. Blocked descendants skip and independent branches finish.
+
+Execution is at least once. Use TaskContext.idempotency_key with durable external uniqueness or an idempotent destination. Fencing protects Orchestra's committed state. Cancellation cannot undo external writes or guarantee that uncooperative Python code stops. Use trusted tasks. Single-instance storage, database and broker services must return with their durable data intact. There is no automatic DLQ replay or orphan cleanup.
+
+### Disposable fault demonstration for TASK-10
+
+Use only the isolated runner for abrupt faults. Never target a development project or its volumes. From the repository root in PowerShell with Docker Desktop running, execute the following automated scenario.
+
+```powershell
+uv sync --locked --all-packages
+uv run --locked --all-packages python tests/run_integration.py
+if ($LASTEXITCODE) { throw 'Integration verification failed' }
+```
+
+The runner creates a random Compose project with fresh credentials, temporary storage and no published ports. It migrates and validates PostgreSQL, pauses and resumes Kafka, verifies an ambiguous publisher acknowledgement, then submits real workflows. It kills the claiming worker, starts a replacement, suspends consumption across an accelerated claim deadline, kills both Orchestrators during retry wait and starts a replacement. It exhausts a three-claim budget, cancels pending and active work, and pauses and restores storage, PostgreSQL and Kafka separately. The test uses a 5 second lease, 1 second renewal and 0.4 second scans. Watch for `RECOVERY` lines containing execution, attempt, state, fence, worker, UTC claim/completion and error values. Expect LOST then SUCCEEDED with fences 1 and 2, SUPERSEDED then SUCCEEDED with only one claim, and three FAILED attempts with one and two second minimum delays. The runner tears down its temporary project in a finally block.
+
+One isolated run on 2026-12-22 killed the worker at 01:55:47.236 UTC. The first attempt became LOST at 01:55:52.249, retry was due at 01:55:53.247 and the replacement completed at 01:56:00.694. This 13.46 second interval includes worker startup and Kafka group membership with the shortened test settings. It is a local observation without a production latency guarantee.
+
+For an authorized application run, reuse the authenticated PowerShell variables above while the run is active.
+
+```powershell
+(Invoke-RestMethod "$run/tasks" -Headers $headers).items |
+    Select-Object node_id,status,attempt_count,max_attempts,next_retry_at,output
+(Invoke-RestMethod "$run/events?limit=100" -Headers $headers).items |
+    Select-Object created_at,event_type,task_execution_id,task_attempt_id,old_state,new_state
+```
+
+Use the attempt and log commands above for claim and completion times. The public API omits fencing tokens and proofs. The isolated harness reads fences with the Orchestrator role. Operators can correlate task.lease_expired and task.retry_scheduled with attempt history. Inspect sanitized messaging.dead_letter diagnostics through the restricted orchestra.dead-letter.v1 topic with an authorized diagnostic principal. The harness checks actual publication and prints DLQ offsets. Unverified organizations stay null on infrastructure quarantine records. Worker, user and public API credentials cannot read the topic. Resume valid records through normal delivery and ownership checks.
+
+### Broker restart exercise for TASK-10
+
+For a process restart in addition to the runner's pause/resume test, use a separate disposable checkout with fresh credentials. In a dedicated PowerShell session set the following before following the startup, sign-in and statistics publication steps. Keep these variables for that entire demo. Adjust the login origin and API base to the selected ports.
+
+```powershell
+$demo = "orchestra-fault-" + [guid]::NewGuid().ToString("N").Substring(0,8)
+$env:COMPOSE_PROJECT_NAME = $demo
+$env:PG_PORT = '15433'
+$env:API_PORT = '18000'
+$env:UI_PORT = '15173'
+```
+
+After both custom workers register and the sample is published, use the same shell. This uses the demo broker's persistent volume. Never restart the temporary Kafka instance used by the automated runner, which stores its data in memory.
+
+```powershell
+if ($demo -notmatch '^orchestra-fault-[a-f0-9]{8}$') { throw 'Missing isolated project' }
+docker compose -p $demo stop kafka
+try {
+    $submitHeaders = $headers + @{'Idempotency-Key'=[guid]::NewGuid().ToString()}
+    $body = @{workflow_version_id=$v1.id; inputs=@{}} | ConvertTo-Json
+    $accepted = Invoke-RestMethod "$base/executions" -Headers $submitHeaders -Method Post -ContentType application/json -Body $body
+    $run = "$base/executions/$($accepted.id)"
+} finally {
+    docker compose -p $demo up -d --wait --wait-timeout 180 kafka
+}
+Invoke-RestMethod $run -Headers $headers
+docker compose -p $demo logs --tail 40 orchestrator
+```
+
+Expect durable acceptance while Kafka is down. Follow the same execution ID through the task and event queries above until the join returns total 55, count 10 and mean 5.5. After the demo use `docker compose -p $demo --profile statistics down` to stop this project and leave volumes intact.

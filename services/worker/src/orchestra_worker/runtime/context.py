@@ -10,6 +10,7 @@ from orchestra_contracts.events import ArtifactUpload
 from orchestra_contracts.attempts import LogEntry, MAX_ARTIFACT
 from orchestra_contracts.registry import Object
 from orchestra_sdk.tasks import Artifacts
+from orchestra_sdk.runner import RetryableError
 
 
 class Buffer(logging.Handler):
@@ -52,6 +53,8 @@ class Files:
             headers={"Content-Type": mime},
             timeout=10,
         )
+        if response.status_code >= 500:
+            raise RetryableError
         response.raise_for_status()
         item = ArtifactUpload.model_validate_json(response.content)
         self.uploads.append(item)
@@ -61,6 +64,8 @@ class Files:
         response = await self.client.get(
             f"{self.path}/{artifact_id}", params=self.params, timeout=10
         )
+        if response.status_code >= 500:
+            raise RetryableError
         response.raise_for_status()
         if len(response.content) > MAX_ARTIFACT:
             raise ValueError

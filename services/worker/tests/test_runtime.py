@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -247,5 +248,80 @@ def test_poll_retries_gap_and_never_commits_revoked_partition() -> None:
             await runtime.poll(consumer, route)
         consumer.seek.assert_called_once_with(tp, 20)
         assert consumer.commit.await_args_list == [call({tp: 21}), call({tp: 22})]
+
+    asyncio.run(check())
+
+
+def test_cancel_reaps_isolated_process() -> None:
+    async def check() -> None:
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import time; time.sleep(60)",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        started = asyncio.Event()
+
+        async def spawned(
+            *args: object, **kwargs: object
+        ) -> asyncio.subprocess.Process:
+            started.set()
+            return child
+
+        try:
+            with patch("asyncio.create_subprocess_exec", new=spawned):
+                job = asyncio.create_task(
+                    isolated({}, uuid4().hex, "http://localhost/")
+                )
+                await asyncio.wait_for(started.wait(), 2)
+                job.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(job, 4)
+                assert child.returncode is not None
+        finally:
+            if child.returncode is None:
+                child.kill()
+                await child.wait()
+
+    asyncio.run(check())
+
+
+def test_result_ack_does_not_resolve_ambiguous_renewal() -> None:
+    async def check() -> None:
+        e, d, c, _ = message()
+        client = AsyncMock()
+        client.post.side_effect = [
+            httpx.Response(200, request=httpx.Request("POST", "http://localhost")),
+            httpx.ReadTimeout("lost response"),
+            httpx.Response(
+                409, json={"code": "ATTEMPT_TERMINAL", "accepted_result": True}
+            ),
+        ]
+        producer = AsyncMock()
+        attempt = Attempt(e, d, c, uuid4(), client, producer, 1, 65536)
+        await asyncio.wait_for(attempt.run(), 5)
+        first, second = producer.send_and_wait.await_args_list
+        assert first == second
+
+    asyncio.run(check())
+
+
+def test_drain_wakes_supervisor_and_keeps_heartbeat_alive() -> None:
+    async def check() -> None:
+        runtime = Runtime(load(Settings))
+        sdk = AsyncMock()
+        sdk.http.post.return_value = httpx.Response(
+            200,
+            json={"desired_status": "DRAINING"},
+            request=httpx.Request("POST", "http://localhost"),
+        )
+        heartbeat = asyncio.create_task(runtime.heartbeat(sdk))
+        try:
+            await asyncio.wait_for(runtime.shutdown.wait(), 2)
+            assert runtime.draining and not heartbeat.done()
+        finally:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
 
     asyncio.run(check())

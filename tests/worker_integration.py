@@ -10,6 +10,8 @@ from datetime import datetime
 from uuid import uuid4
 import httpx
 from orchestra_api.provision_workers import provision
+from fastapi import FastAPI
+from orchestra_common.messaging import supervise
 
 
 async def real_runs(api, admin, path, get, publisher):
@@ -20,7 +22,7 @@ async def real_runs(api, admin, path, get, publisher):
         env = {
             name: os.environ[name] for name in ("PATH", "KAFKA", "KAFKA_PROBE_PASSWORD")
         }
-        env.update(PYTHONPATH="/example", PYTHONUNBUFFERED="1", **config)
+        env.update(PYTHONPATH="/example:/tests", PYTHONUNBUFFERED="1", **config)
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",
@@ -34,10 +36,11 @@ async def real_runs(api, admin, path, get, publisher):
             "warning",
             env=env,
         )
-        if port == 8100:
+        if port in (8100, 8110):
             services.insert(0, process)
         else:
             services.append(process)
+        return process
 
     async def ready(port):
         async with (
@@ -65,7 +68,11 @@ async def real_runs(api, admin, path, get, publisher):
                     return (await get(url + "/tasks"))["items"]
                 await asyncio.sleep(0.4)
 
-    loop = asyncio.create_task(publisher.run())
+    # Exercise the same supervised API publisher lifecycle as production:
+    # database interruption may invalidate the publisher connection.
+    publishing = FastAPI()
+    supervise(publishing, "api", outbox=publisher.run)
+    await publishing.router.startup()
     try:
         for port, task in [
             (8101, "sum_numbers"),
@@ -88,9 +95,9 @@ async def real_runs(api, admin, path, get, publisher):
                 DEMO_COUNT_DELAY="2",
             )
         await asyncio.gather(*(ready(p) for p in (8101, 8102, 8103)))
-        await start(
-            "orchestra_orchestrator.main",
-            8100,
+        engine_config = dict(
+            LEASE_SECONDS="5",
+            RECONCILIATION_SECONDS="0.4",
             DB_HOST="postgres",
             DB_NAME="orchestra_test",
             DB_PASSWORD=os.environ["ORCHESTRATOR_PASSWORD"],
@@ -106,6 +113,7 @@ async def real_runs(api, admin, path, get, publisher):
                 )
             },
         )
+        primary = await start("orchestra_orchestrator.main", 8100, **engine_config)
         await ready(8100)
         tasks = await complete(path)
         values = {
@@ -245,9 +253,13 @@ async def real_runs(api, admin, path, get, publisher):
             while (await get(url))["status"] != "CANCELLED":
                 await asyncio.sleep(0.25)
         print("Real running cancellation and drain passed")
+        from recovery_integration import faults
+
+        await faults(
+            api, admin, get, start, ready, services, primary, engine_config, publisher
+        )
     finally:
-        loop.cancel()
-        await asyncio.gather(loop, return_exceptions=True)
+        await publishing.router.shutdown()
         for p in reversed(services):
             if p.returncode is None:
                 p.terminate()

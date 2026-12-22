@@ -118,7 +118,38 @@ async def scenario(api, admin, operator, version, sdk, request, credential, rout
             deliver(first["envelope"] | {"event_id": str(uuid4())}),
         )
         await read(ev.COMMANDS, output, 1)
-        await read(ev.COMMANDS, output, 2)
+        poisoned = first["envelope"] | dict(
+            event_id=str(uuid4()), payload={"secret": "must-never-escape"}
+        )
+        await sender.send_and_wait(
+            ev.COMMANDS, json.dumps(poisoned).encode(), key=run.encode()
+        )
+        await sender.send_and_wait(
+            ev.COMMANDS, json.dumps(first["envelope"]).encode(), key=run.encode()
+        )
+        with patch.object(output, "send_and_wait", wraps=output.send_and_wait) as sent:
+            await read(ev.COMMANDS, output, 4)
+            assert sent.await_count == 2
+            unknown, known = [json.loads(call.args[1]) for call in sent.await_args_list]
+            assert all(
+                call.args[0] == ev.DLQ and b"must-never-escape" not in call.args[1]
+                for call in sent.await_args_list
+            )
+            assert (
+                unknown["organization_id"] is None
+                and unknown["payload"]["original_envelope"] is None
+            )
+            assert known["organization_id"] == poisoned["organization_id"]
+            assert (
+                known["causation_id"] == poisoned["event_id"]
+                and known["payload"]["original_key"] == run
+            )
+            print(
+                "DLQ verified",
+                unknown["payload"]["source_offset"],
+                known["payload"]["source_offset"],
+                flush=True,
+            )
         assert len((await get("executions"))["items"]) == 1
         assert (await get(path))["counts"]["ready"] == 1
         assert await batch(db) == 0

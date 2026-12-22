@@ -8,6 +8,7 @@ from .api.attempts import router, ERRORS, problem
 from .config import Settings
 from .consumers.events import consume
 from .services.dispatch import run
+from .services.recovery import reconcile
 
 
 def database(s: Settings) -> AsyncEngine:
@@ -46,6 +47,7 @@ def create_app() -> FastAPI:
         commands=lambda: consume(engine, options, COMMANDS, key),
         results=lambda: consume(engine, options, RESULTS, key),
         dispatcher=lambda: run(engine),
+        reconciliation=lambda: reconcile(engine, s.reconciliation_seconds),
     )
     app.router.add_event_handler("shutdown", engine.dispose)
     return app

@@ -1,16 +1,23 @@
 from collections import defaultdict, deque
-from datetime import timedelta
+from datetime import datetime, timedelta
 import hmac
 import json
-import random
+import logging
 from uuid import UUID
 from typing import Any
 from orchestra_common.messaging import enqueue
 from orchestra_common.sql import Row
 from orchestra_contracts import events as ev
 from orchestra_contracts.registry import canonical
+from ..engine.recovery import retry_delay
 from ..engine.dag import guard, validate, Resolver
-from ..repositories.execution import Store
+from ..repositories.execution import Store, RecoveryConflict
+
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+logger.addHandler(logging.StreamHandler())
 
 
 def proof(key: bytes, org: UUID, a: Row) -> str:
@@ -118,6 +125,22 @@ class Execution:
             details=json.dumps({"reason": reason} if reason else {}),
         )
         await self.emit(kind, payload)
+        logger.info(
+            json.dumps(
+                dict(
+                    service="orchestrator",
+                    event=kind,
+                    execution_id=str(self.q.run),
+                    correlation_id=str(
+                        self.source.correlation_id if self.source else self.q.run
+                    ),
+                    task_id=str(common["task_execution_id"]) if task else None,
+                    attempt_id=str(attempt) if attempt else None,
+                    status=new,
+                    reason=reason,
+                )
+            )
+        )
 
     async def advance(self, finished: Row | None = None) -> None:
         incoming: dict[UUID, list[Row]] = defaultdict(list)
@@ -125,6 +148,29 @@ class Execution:
         for edge in await self.q.dependencies():
             incoming[edge["downstream_task_id"]].append(edge)
             outgoing[edge["upstream_task_id"]].append(edge)
+        for task in self.tasks.values():
+            expected = self.nodes[task["node_id"]]["depends_on"]
+            if {
+                self.tasks[e["upstream_task_id"]]["node_id"]
+                for e in incoming[task["id"]]
+            } != set(expected):
+                raise RecoveryConflict("Published edges disagree with execution")
+            if task["status"] == "PENDING":
+                remaining = sum(
+                    edge["resolution"] == "UNRESOLVED" for edge in incoming[task["id"]]
+                )
+                if remaining != task["unresolved_dependencies"]:
+                    await self.q.correct_remaining(task, remaining)
+                    logger.warning(
+                        json.dumps(
+                            dict(
+                                service="orchestrator",
+                                event="dependency_count_repaired",
+                                execution_id=str(self.q.run),
+                                task_id=str(task["id"]),
+                            )
+                        )
+                    )
         resolver = Resolver(
             self.parent["inputs"],
             {
@@ -136,7 +182,12 @@ class Execution:
         queue = deque(
             [finished]
             if finished
-            else [t for t in self.tasks.values() if not t["unresolved_dependencies"]]
+            else [
+                t
+                for t in self.tasks.values()
+                if t["status"] in ("FAILED", "SKIPPED", "SUCCEEDED")
+                or (t["status"] == "PENDING" and not t["unresolved_dependencies"])
+            ]
         )
         while queue:
             t = queue.popleft()
@@ -212,9 +263,11 @@ class Execution:
             await self.change(self.parent, "SUCCEEDED")
 
     async def cancel(self) -> None:
-        if self.parent["status"] not in ("PENDING", "RUNNING"):
+        beginning = self.parent["status"] in ("PENDING", "RUNNING")
+        if beginning:
+            await self.change(self.parent, "CANCELLING")
+        elif self.parent["status"] != "CANCELLING":
             return
-        await self.change(self.parent, "CANCELLING")
         for t in self.tasks.values():
             if t["status"] not in (
                 "PENDING",
@@ -230,6 +283,8 @@ class Execution:
                 if not a:
                     raise RuntimeError("Missing active attempt")
                 if t["status"] == "RUNNING":
+                    if not beginning:
+                        continue
                     await self.emit(
                         "task.cancel",
                         ev.Control(
@@ -254,6 +309,22 @@ class Execution:
     async def result(
         self, r: ev.Result, key: bytes, verified: list[ev.ArtifactUpload] | None = None
     ) -> None:
+        def stale() -> None:
+            logger.info(
+                json.dumps(
+                    dict(
+                        service="orchestrator",
+                        event="result_rejected",
+                        execution_id=str(self.q.run),
+                        correlation_id=str(
+                            self.source.correlation_id if self.source else self.q.run
+                        ),
+                        task_id=str(r.task_execution_id),
+                        attempt_id=str(r.attempt_id),
+                    )
+                )
+            )
+
         t = self.tasks.get(r.task_execution_id)
         cancelling = self.parent["status"] == "CANCELLING"
         if (
@@ -261,7 +332,7 @@ class Execution:
             or t["status"] != "RUNNING"
             or cancelling != isinstance(r, ev.Cancelled)
         ):
-            return
+            return stale()
         a = await self.q.current(t)
         if (
             not a
@@ -271,12 +342,12 @@ class Execution:
             or str(a["fencing_token"]) != r.fencing_token
             or a["attempt_number"] != t["attempt_count"]
         ):
-            return
+            return stale()
         if not hmac.compare_digest(
             proof(key, self.q.org, a).encode(),
             r.claim_proof.get_secret_value().encode(),
         ):
-            return
+            return stale()
         output = None
         error = None
         if isinstance(r, ev.Success):
@@ -290,13 +361,14 @@ class Execution:
         elif isinstance(r, ev.Failure):
             error = r.error.classification
             if error == "WORKER_LOST":
-                return
+                return stale()
         released = await self.q.release(a)
         if not released:
-            return
+            return stale()
         state = "CANCELLED" if cancelling else "FAILED" if error else "SUCCEEDED"
-        guard("attempt", a["status"], state)
-        await self.q.complete(a, state, output, error)
+        attempt_state = "TIMED_OUT" if error == "TIMEOUT" else state
+        guard("attempt", a["status"], attempt_state)
+        await self.q.complete(a, attempt_state, output, error)
         if state == "SUCCEEDED" and verified:
             for item in verified:
                 await self.q.execute(
@@ -312,22 +384,29 @@ class Execution:
                     size=int(item.size_bytes),
                     checksum=bytes.fromhex(item.checksum_sha256),
                 )
+        await self.finish(t, a, state, error, released["stamp"], output)
+
+    async def finish(
+        self,
+        t: Row,
+        a: Row,
+        state: str,
+        error: str | None,
+        stamp: datetime,
+        output: Any = None,
+    ) -> None:
+        cancelling = self.parent["status"] == "CANCELLING"
         fields: Row = {
             "output": output,
             "error_details": {"classification": error} if error else None,
         }
+        delay = retry_delay(t["retry_policy"], t["attempt_count"], error)
         if (
-            error in ("RETRYABLE", "TIMEOUT", "INFRASTRUCTURE")
+            not cancelling
+            and delay is not None
             and t["attempt_count"] < t["max_attempts"]
         ):
-            policy = t["retry_policy"]
-            delay = min(
-                policy["max_delay_seconds"],
-                policy["initial_delay_seconds"] * 2 ** (t["attempt_count"] - 1),
-            )
-            fields["next_retry_at"] = released["stamp"] + timedelta(
-                seconds=random.uniform(0, delay) if policy["jitter"] else delay
-            )
+            fields["next_retry_at"] = stamp + timedelta(seconds=delay)
             state = "RETRY_WAIT"
         await self.change(t, state, error, a["id"], **fields)
         if cancelling:

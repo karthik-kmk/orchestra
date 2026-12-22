@@ -20,8 +20,9 @@ from .execution import Execution, proof
 
 
 class Terminal(Exception):
-    def __init__(self, status: str):
+    def __init__(self, status: str, accepted: bool):
         self.status = status
+        self.accepted = accepted
 
 
 async def identify(s: Settings, token: str, scope: str) -> Row:
@@ -147,7 +148,7 @@ class Ownership:
                 if isinstance(data, Logs):
                     return await logs(q, id, data)
                 if a["status"] not in ("RUNNING", "DISPATCHED"):
-                    raise Terminal(a["status"])
+                    raise Terminal(a["status"], await q.accepted_result(id))
             elif str(a["dispatch_generation"]) != data.dispatch_generation:
                 raise conflict("STALE_DISPATCH")
             if parent["status"] != "RUNNING":
@@ -165,9 +166,7 @@ class Ownership:
                 if not await q.capacity(sid, session["concurrency_limit"]):
                     raise conflict("CAPACITY_UNAVAILABLE")
             session = await q.session(sid, task["task_version_id"])
-            clock = await q.one("select clock_timestamp() stamp")
-            assert clock
-            stamp = clock["stamp"]
+            stamp = await q.now()
             if (
                 not session
                 or session["ended_at"]

@@ -142,7 +142,7 @@ async def problem(request: Request, exc: Exception) -> JSONResponse:
         status, code = 409, "ATTEMPT_TERMINAL"
         extras = dict(
             attempt_status=exc.status,
-            accepted_result=exc.status in ("SUCCEEDED", "FAILED", "CANCELLED"),
+            accepted_result=exc.accepted,
         )
     elif isinstance(exc, RequestValidationError):
         status, code = 422, "VALIDATION_ERROR"

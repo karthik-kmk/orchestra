@@ -63,7 +63,10 @@ class Runtime:
                 return
             response.raise_for_status()
             if response.json()["desired_status"] != "ONLINE":
+                # Wake the session supervisor to drain and leave the group.
+                # A paused member would otherwise retain its partitions.
                 self.draining = True
+                self.shutdown.set()
             try:
                 await asyncio.wait_for(
                     self.capacity_changed.wait(), self.s.heartbeat_seconds

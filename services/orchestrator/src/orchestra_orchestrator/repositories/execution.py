@@ -1,8 +1,13 @@
+from datetime import datetime
 from uuid import UUID, uuid4
 import json
 from orchestra_common.sql import Queries, Row
 from orchestra_contracts.events import Envelope
 from sqlalchemy.ext.asyncio import AsyncSession
+
+
+class RecoveryConflict(RuntimeError):
+    pass
 
 
 class Store(Queries):
@@ -34,6 +39,36 @@ class Store(Queries):
     from workflow.execution_requests r where organization_id=:org and id=:run""",
             org=self.org,
             run=self.run,
+        )
+
+    async def now(self) -> datetime:
+        row = await self.one("select clock_timestamp() stamp")
+        assert row
+        stamp: datetime = row["stamp"]
+        return stamp
+
+    async def correct_remaining(self, task: Row, count: int) -> None:
+        row = await self.one(
+            """update execution.task_executions
+            set unresolved_dependencies=:remaining,state_version=state_version+1
+            where id=:id and status='PENDING' and state_version=:version
+            returning state_version,unresolved_dependencies""",
+            remaining=count,
+            id=task["id"],
+            version=task["state_version"],
+        )
+        if not row:
+            raise RecoveryConflict("Dependency count conflict")
+        task.update(row)
+
+    async def cancelled(self) -> bool:
+        return bool(
+            await self.one(
+                """select 1 from messaging.cancel_requests
+            where organization_id=:org and execution_key=:key limit 1""",
+                org=self.org,
+                key=str(self.run),
+            )
         )
 
     async def initialize(self) -> bool:
@@ -94,7 +129,7 @@ class Store(Queries):
 
     async def dependencies(self) -> list[Row]:
         return await self.rows(
-            "select * from execution.task_dependencies where workflow_execution_id=:run",
+            "select * from execution.task_dependencies where workflow_execution_id=:run order by upstream_task_id,downstream_task_id for update",
             run=self.run,
         )
 

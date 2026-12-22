@@ -695,6 +695,8 @@ Normal runtime services cannot delete immutable published versions, history, or 
 | V008 | Per-service messaging tables and publication enum |
 | V009 | Artifacts, logs and audit |
 | V010 | Secondary indexes, final grants and diagnostic views |
+| V011 | Restricted execution submission source columns for the Orchestrator |
+| V012 | Indexed cancellation lookup and read-only messaging.cancel_requests view exposing organization_id and execution_key to the Orchestrator |
 
 Create referenced tables/unique keys before dependent FKs. V002–V009 include required PK/UQ/FK/CHECK constraints, not delayed until V010. Use versioned migrations for schema changes; do not modify applied migrations. Role bootstrap must be idempotent and separate from runtime application startup. Test migrations on an empty database and upgrade from prior version. SQLAlchemy mappings use the deployed schema and never call create_all in runtime. This sequence is migration organization, not ten separate project tasks.
 

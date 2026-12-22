@@ -71,7 +71,10 @@ def test_quarantine_before_offset() -> None:
 def test_conditional_join(failure: bool) -> None:
     # Exercise propagation with an isolated persistence adapter.
     ids = [uuid4() for _ in range(5)]
-    nodes = [dict(id=str(i), inputs={}) for i in range(5)]
+    nodes = [
+        dict(id=str(i), inputs={}, depends_on=parents)
+        for i, parents in enumerate(([], [], ["0"], ["2"], ["3", "1"]))
+    ]
     rows: list[dict[str, Any]] = [
         dict(
             id=ids[i],

@@ -68,6 +68,7 @@ try:
     compose("build", "integration")
     compose("pause", "kafka")
     paused = True
+    faults = set()
     try:
         with subprocess.Popen(
             command("run", "--rm", "-T", "-e", "TEST_INTERRUPTION=1", "integration"),
@@ -78,6 +79,17 @@ try:
         ) as proc:
             assert proc.stdout
             for line in proc.stdout:
+                for component in ("postgres", "object-storage", "kafka"):
+                    for action in ("pause", "unpause"):
+                        if line.strip() == f"FAULT {action} {component}":
+                            compose(action, component)
+                            if action == "pause":
+                                faults.add(component)
+                            else:
+                                faults.discard(component)
+                            assert proc.stdin
+                            proc.stdin.write("done\n")
+                            proc.stdin.flush()
                 print(line, end="")
                 if line.strip() == "PAUSE_BROKER":
                     compose("pause", "kafka")
@@ -91,6 +103,8 @@ try:
             if proc.wait() or paused:
                 raise SystemExit("Integration verification failed")
     finally:
+        for component in faults:
+            compose("unpause", component)
         if paused:
             compose("unpause", "kafka")
 finally:

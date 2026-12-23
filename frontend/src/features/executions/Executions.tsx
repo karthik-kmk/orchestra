@@ -1,3 +1,4 @@
+import { useStream } from "../../lib/stream";
 import { useState, useEffect, useRef } from "react";
 import { Link, useParams } from "react-router-dom";
 import { RotateCcw, Square, Download } from "lucide-react";
@@ -340,10 +341,21 @@ export function RunPage() {
   const pinned = usePinned(run?.workflow_version_id || ""),
     v = pinned.data;
   const ms = run && terminal(run) ? 0 : 2500;
+  const status = useStream(path, !!run && !!ms);
   const tasks = useAll<S["Task"]>(path + "/tasks", ms),
     [selected, pick] = useState(""),
     [modal, show] = useState(""),
     [requested, mark] = useState(false);
+  const syncing =
+    !!run &&
+    !ms &&
+    (tasks.data?.length !== run.counts.total ||
+      tasks.data?.some(
+        (task) =>
+          !["SUCCEEDED", "FAILED", "CANCELLED", "SKIPPED"].includes(
+            task.status,
+          ),
+      ));
   function refreshDetails() {
     return client.invalidateQueries({
       predicate: ({ queryKey }) =>
@@ -366,6 +378,7 @@ export function RunPage() {
         name={v?.definition.name || "Execution"}
         sub={<CopyID text={run.id} full />}
       >
+        <small role="status">{ms ? status : run.status}</small>
         <Sync
           q={{
             ...q,
@@ -415,7 +428,11 @@ export function RunPage() {
       <section className="stack">
         <div className="between">
           <div className="row">
-            <Badge value={run.status} />
+            {syncing ? (
+              <small>Refreshing task results…</small>
+            ) : (
+              <Badge value={run.status} />
+            )}
             {v && (
               <Link
                 to={"/workflows/" + v.workflow_id + "/versions/" + v.version}

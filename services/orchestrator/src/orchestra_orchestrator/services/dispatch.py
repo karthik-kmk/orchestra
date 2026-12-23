@@ -1,3 +1,4 @@
+from orchestra_common import telemetry
 import asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncEngine
 from orchestra_common.sql import Queries, Row
@@ -23,35 +24,37 @@ async def dispatch(db: AsyncSession, c: Row) -> bool:
             id=t["id"],
         )
         return False
-    generation = t["dispatch_generation"] + 1
-    a = await reserve(q, t, generation)
-    await execution.change(
-        t,
-        "DISPATCHED",
-        attempt=a["id"],
-        dispatch_generation=generation,
-        wait_reason=None,
-    )
-    await execution.emit(
-        "task.dispatch",
-        Dispatch(
-            task_execution_id=t["id"],
-            attempt_id=a["id"],
-            dispatch_generation=str(generation),
-            task_version_id=t["task_version_id"],
-            task_type=t["name"],
-            task_version=t["version"],
-            routing_group=route,
-            inputs=t["resolved_inputs"],
-            timeout_seconds=t["timeout_seconds"],
-            priority=t["priority"],
-            claim_by=a["claim_by"],
-            idempotency_key=str(t["id"]),
-        ),
-        f"orchestra.task.dispatch.{route}.v1",
-        t["id"],
-    )
-    return True
+    with telemetry.span("dispatch", await q.trace_context(t["id"])) as span:
+        span.set_attribute("execution_id", str(q.run))
+        generation = t["dispatch_generation"] + 1
+        a = await reserve(q, t, generation)
+        await execution.change(
+            t,
+            "DISPATCHED",
+            attempt=a["id"],
+            dispatch_generation=generation,
+            wait_reason=None,
+        )
+        await execution.emit(
+            "task.dispatch",
+            Dispatch(
+                task_execution_id=t["id"],
+                attempt_id=a["id"],
+                dispatch_generation=str(generation),
+                task_version_id=t["task_version_id"],
+                task_type=t["name"],
+                task_version=t["version"],
+                routing_group=route,
+                inputs=t["resolved_inputs"],
+                timeout_seconds=t["timeout_seconds"],
+                priority=t["priority"],
+                claim_by=a["claim_by"],
+                idempotency_key=str(t["id"]),
+            ),
+            f"orchestra.task.dispatch.{route}.v1",
+            t["id"],
+        )
+        return True
 
 
 async def batch(engine: AsyncEngine, limit: int = 32) -> int:

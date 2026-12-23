@@ -64,6 +64,7 @@ const reasons: Record<number, string> = {
   503: "A dependency is unavailable. Check the current state before retrying.",
 };
 type Options = {
+  stream?: boolean;
   method?: string;
   body?: unknown;
   etag?: string;
@@ -86,7 +87,7 @@ async function send(
   if (opt.etag) headers["If-Match"] = opt.etag;
   if (opt.key) headers["Idempotency-Key"] = opt.key;
   if (!auth && csrf()) headers["X-CSRF-Token"] = csrf()!;
-  const signals = [AbortSignal.timeout(18000)];
+  const signals = opt.stream ? [] : [AbortSignal.timeout(18000)];
   if (opt.signal) signals.push(opt.signal);
   let res: Response;
   try {
@@ -183,7 +184,7 @@ export async function logout() {
     clear(true);
   });
 }
-async function request(path: string, opt: Options = {}) {
+export async function request(path: string, opt: Options = {}) {
   const old = token,
     start = epoch;
   try {
@@ -258,11 +259,38 @@ export function params(
   for (const [key, val] of Object.entries(values)) if (val) q.set(key, val);
   return path + (q.size ? (path.includes("?") ? "&" : "?") + q : "");
 }
+// A stream can invalidate during a focus or interval fetch. Preserve the
+// highest committed revision for each execution and immutable task identity.
+export function newest<T>(previous: T | undefined, incoming: T): T {
+  if (
+    previous &&
+    incoming &&
+    typeof previous === "object" &&
+    typeof incoming === "object" &&
+    "state_version" in previous &&
+    "state_version" in incoming &&
+    "id" in previous &&
+    "id" in incoming &&
+    previous.id === incoming.id &&
+    typeof previous.state_version === "string" &&
+    typeof incoming.state_version === "string" &&
+    /^\d+$/.test(previous.state_version) &&
+    /^\d+$/.test(incoming.state_version) &&
+    BigInt(previous.state_version) > BigInt(incoming.state_version)
+  )
+    return previous;
+  return incoming;
+}
 export function useData<T>(path: string, ms = 0, done?: (data: T) => boolean) {
   return useQuery({
     queryKey: [path],
     enabled: !!path,
-    queryFn: ({ signal }) => read<T>(path, signal),
+    queryFn: async ({ signal }) => {
+      const data = await read<T>(path, signal);
+      return path.startsWith("executions/")
+        ? newest(client.getQueryData<T>([path]), data)
+        : data;
+    },
     refetchInterval: (q) => {
       const { data, error } = q.state;
       if (!ms || (data && done?.(data))) return false;
@@ -293,7 +321,16 @@ export function useAll<T>(path: string, ms = 0) {
   return useQuery({
     queryKey: ["collection", path],
     enabled: !!path,
-    queryFn: ({ signal }) => collect<T>(path, signal),
+    queryFn: async ({ signal }) => {
+      const items = await collect<T>(path, signal);
+      if (!/^executions\/[^/]+\/tasks$/.test(path)) return items;
+      const prior = client.getQueryData<T[]>(["collection", path]);
+      if (!prior?.length) return items;
+      const byId = new Map(prior.map((item) => [(item as S["Task"]).id, item]));
+      return items.map((item) =>
+        newest(byId.get((item as S["Task"]).id), item),
+      );
+    },
     refetchInterval: (q) => (ms ? (q.state.error ? 30000 : ms) : false),
   });
 }

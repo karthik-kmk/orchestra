@@ -1,3 +1,4 @@
+from orchestra_common import telemetry as telemetry
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -59,6 +60,11 @@ async def handle(
     db: AsyncSession, topic: str, partition: int, offset: int, value: bytes, key: bytes
 ) -> None:
     e, payload = decode(topic, value)
+    from opentelemetry.trace import get_current_span
+
+    current = get_current_span()
+    current.update_name("consume " + e.event_type)
+    current.set_attribute("execution_id", str(e.workflow_execution_id))
     verified = (
         await verify(db, e, payload, key) if isinstance(payload, ev.Success) else []
     )
@@ -72,6 +78,7 @@ async def handle(
         ) != canonical(ev.Start(**source).model_dump(mode="json")):
             raise InvalidRecord
         if not await q.receive(e, GROUPS[topic], topic, partition, offset):
+            telemetry.operations.labels("duplicate").inc()
             return
         created = False
         if not isinstance(payload, ev.Result):
@@ -162,6 +169,7 @@ async def process(
                 canonical(body),
                 key=(run or original or str(body["event_id"])).encode(),
             )
+        telemetry.operations.labels("dlq").inc()
         logging.warning(
             json.dumps(
                 dict(
@@ -188,11 +196,15 @@ async def consume(engine: AsyncEngine, options: Row, topic: str, key: bytes) -> 
         auto_offset_reset="earliest",
     )
     producer = AIOKafkaProducer(**options, acks="all")
+    monitor = asyncio.create_task(telemetry.sample_lag(GROUPS[topic], [consumer]))
     try:
         await producer.start()
         await consumer.start()
         while True:
             record = await consumer.getone()
-            await process(engine, consumer, producer, record, key)
+            with telemetry.span("consume", telemetry.incoming(record)):
+                await process(engine, consumer, producer, record, key)
     finally:
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
         await asyncio.gather(consumer.stop(), producer.stop())

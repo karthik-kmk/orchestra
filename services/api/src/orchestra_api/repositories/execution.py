@@ -19,6 +19,24 @@ RUNS = """select r.id,r.organization_id,r.workflow_version_id,v.workflow_id,
 
 
 class Executions(Queries):
+    async def progress(self, org: UUID, run: UUID) -> Row:
+        # The accepted request was scoped and checked before opening the stream.
+        row = await self.one(
+            """select status,state_version::text state_version
+            from execution.workflow_executions where organization_id=:org and id=:run""",
+            org=org,
+            run=run,
+        )
+        return row or {"status": "PENDING", "state_version": "0"}
+
+    async def notifications(self, org: UUID, run: UUID) -> list[Row]:
+        return await self.rows(
+            """select id,status,state_version::text state_version,next_retry_at
+            from execution.task_executions where organization_id=:org and workflow_execution_id=:run limit 500""",
+            org=org,
+            run=run,
+        )
+
     async def source(self, org: UUID, user: UUID, key: str) -> Row | None:
         return await self.one(
             """select id,accepted_at,request_hash from workflow.execution_requests where organization_id=:org and requested_by=:user and idempotency_key=:key""",

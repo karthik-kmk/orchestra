@@ -16,6 +16,19 @@ class Store(Queries):
         self.org = org
         self.run = run
 
+    async def trace_context(self, task: UUID | None) -> Row:
+        event = await self.one(
+            """select details->'_trace' as context
+          from execution.execution_state_events
+          where organization_id=:org and workflow_execution_id=:run
+            and task_execution_id is not distinct from cast(:task as uuid)
+            and details ? '_trace' order by id desc limit 1""",
+            org=self.org,
+            run=self.run,
+            task=task,
+        )
+        return dict(event["context"]) if event else {}
+
     async def receive(
         self, e: Envelope, group: str, topic: str, partition: int, offset: int
     ) -> bool:

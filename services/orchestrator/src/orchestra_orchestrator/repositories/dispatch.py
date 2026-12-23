@@ -77,3 +77,13 @@ async def reserve(q: Store, t: Row, generation: int) -> Row:
     if not row:
         raise RuntimeError("Reservation failed")
     return row
+
+
+async def queue_depth(q: Queries) -> Row:
+    result = await q.one("""select
+        (select count(*) from execution.workflow_executions where status in ('PENDING','RUNNING','CANCELLING')) as active_workflows,
+        (select count(*) from execution.task_executions where status='READY') as ready_tasks,
+        (select count(*) from execution.task_executions where status='DISPATCHED') as dispatched_tasks,
+        (select count(*) from execution.task_executions where status='RETRY_WAIT') as retry_wait_tasks""")
+    assert result
+    return result

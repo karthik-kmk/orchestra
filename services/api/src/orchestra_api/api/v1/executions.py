@@ -1,7 +1,8 @@
 from typing import Annotated
 from uuid import UUID
 from fastapi import APIRouter, Header, Query, Response
-from ..dependencies import Reader
+from ..dependencies import Reader, Bearer
+from ...services.stream import Subscription
 from ...schemas.identity import Page
 from ...schemas.execution import (
     Accepted,
@@ -63,6 +64,19 @@ async def listing(ctx: Reader, f: Annotated[Runs, Query()]) -> Page[Execution]:
 @router.get("/{id}")
 async def get(ctx: Reader, id: UUID) -> Execution:
     return await Submission(ctx).get(id)
+
+
+@router.get(
+    "/{id}/stream",
+    response_class=Subscription,
+    status_code=200,
+    responses={200: {"content": {"text/event-stream": {}}}},
+)
+async def stream(ctx: Reader, bearer: Bearer, id: UUID) -> Subscription:
+    service = Submission(ctx)
+    await service.get(id)
+    assert bearer
+    return Subscription(service, bearer.credentials, id)
 
 
 @router.get("/{id}/tasks")

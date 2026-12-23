@@ -1,3 +1,4 @@
+from orchestra_common import telemetry
 from hashlib import sha256
 from uuid import UUID, uuid4
 from fastapi import HTTPException
@@ -41,8 +42,6 @@ class Submission:
             payload,
             producer="api",
             correlation_id=UUID(req.state.request_id),
-            traceparent=req.headers.get("traceparent", "")[:128] or None,
-            tracestate=req.headers.get("tracestate", "")[:512] or None,
         )
         await enqueue(self.repo, "api", COMMANDS, run, message)
         self.ctx.audit(self.org, kind, "execution", run)
@@ -113,6 +112,7 @@ class Submission:
                         inputs=data.inputs,
                     ),
                 )
+                telemetry.transition(self.ctx.db, "submission", "accepted")
                 return Accepted(**row)
             prior = await self.repo.source(self.org, self.user, key)
         if not prior or prior["request_hash"] != digest:
@@ -163,6 +163,8 @@ class Submission:
         for row in rows[: f.limit]:
             if isinstance(f, Runs):
                 row["counts"] = counts(row["states"])
+            if isinstance(f, Events):
+                row["details"].pop("_trace", None)
             for name in ("state_version", "dispatch_generation", "id"):
                 if name in row:
                     row[name] = str(row[name])

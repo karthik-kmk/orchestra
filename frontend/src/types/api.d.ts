@@ -573,6 +573,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/executions/{id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream */
+        get: operations["stream_api_v1_executions__id__stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/executions/{id}/tasks": {
         parameters: {
             query?: never;
@@ -914,18 +931,12 @@ export interface components {
         };
         /** Create */
         Create: {
-            /** Name */
-            name: string;
             /**
-             * Description
-             * @default
+             * Workflow Version Id
+             * Format: uuid
              */
-            description: string;
-            definition?: components["schemas"]["Graph"] | null;
-            /** Editor Layout */
-            editor_layout?: {
-                [key: string]: components["schemas"]["Position"];
-            };
+            workflow_version_id: string;
+            inputs?: components["schemas"]["Object"];
         };
         /** CredentialCreate */
         CredentialCreate: {
@@ -1888,13 +1899,19 @@ export interface components {
         /** Write */
         Write: Record<string, never>;
         /** Create */
-        orchestra_api__schemas__execution__Create: {
+        orchestra_api__schemas__workflow__Create: {
+            /** Name */
+            name: string;
             /**
-             * Workflow Version Id
-             * Format: uuid
+             * Description
+             * @default
              */
-            workflow_version_id: string;
-            inputs?: components["schemas"]["Object"];
+            description: string;
+            definition?: components["schemas"]["Graph"] | null;
+            /** Editor Layout */
+            editor_layout?: {
+                [key: string]: components["schemas"]["Position"];
+            };
         };
     };
     responses: never;
@@ -2625,7 +2642,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Create"];
+                "application/json": components["schemas"]["orchestra_api__schemas__workflow__Create"];
             };
         };
         responses: {
@@ -3107,7 +3124,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["orchestra_api__schemas__execution__Create"];
+                "application/json": components["schemas"]["Create"];
             };
         };
         responses: {
@@ -3230,6 +3247,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Execution"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_api_v1_executions__id__stream_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": unknown;
                 };
             };
             /** @description Validation Error */

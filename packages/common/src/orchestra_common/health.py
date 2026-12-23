@@ -1,3 +1,6 @@
+from . import telemetry as t
+from time import monotonic
+from opentelemetry.trace import StatusCode
 import asyncio
 import json
 import logging
@@ -39,6 +42,7 @@ def health_app(
         docs_url="/docs" if service == "api" else None,
         redoc_url=None,
     )
+    t.setup(app, service)
     checks: dict[str, Probe] = {}
     if isinstance(settings, Broker):
         checks["kafka"] = lambda: probes.kafka(
@@ -63,6 +67,7 @@ def health_app(
                     service=service,
                     level="INFO",
                     message=message,
+                    **t.ids(),
                     **fields,
                 )
             ),
@@ -83,15 +88,30 @@ def health_app(
         except ValueError:
             request_id = str(uuid4())
         request.state.request_id = request_id
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request_id
-        emit(
-            "request",
-            request_id=request_id,
-            status=response.status_code,
-            route=getattr(request.scope.get("route"), "path", "unmatched"),
+        method = (
+            request.method
+            if request.method
+            in ("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD")
+            else "OTHER"
         )
-        return response
+        started = monotonic()
+        status = 500
+        with t.active.track_inprogress(), t.span(method, request.headers) as span:
+            try:
+                response = await call_next(request)
+                status = response.status_code
+                response.headers["X-Request-ID"] = request_id
+                return response
+            finally:
+                route = getattr(request.scope.get("route"), "path", "unmatched")
+                span.update_name(method + " " + route)
+                span.set_attribute("request_id", request_id)
+                span.set_attribute("http.response.status_code", status)
+                if status >= 500:
+                    span.set_status(StatusCode.ERROR)
+                t.duration.labels(method, route).observe(monotonic() - started)
+                t.requests.labels(method, route, f"{status // 100}xx").inc()
+                emit("request", request_id=request_id, status=status, route=route)
 
     @app.get("/health/live")
     async def live() -> dict[str, str]:
@@ -114,6 +134,9 @@ def health_app(
             states["kafka"] = "unavailable"
         failed = {name for name, state in states.items() if state != "ok"}
         required = bool(failed - {"valkey"})
+        t.ready.set(not required)
+        for name, value in states.items():
+            t.dependencies.labels(name).set(value == "ok")
         return JSONResponse(
             {
                 "status": "unavailable" if required else "degraded" if failed else "ok",

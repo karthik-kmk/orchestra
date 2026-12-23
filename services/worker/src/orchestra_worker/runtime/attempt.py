@@ -1,3 +1,4 @@
+from orchestra_common import telemetry as telemetry
 import asyncio
 import logging
 from datetime import datetime, UTC
@@ -107,6 +108,8 @@ class Attempt:
             self.e,
             producer="worker",
         )
+        for field, value in telemetry.carrier().items():
+            setattr(e, field, value)
         e.payload["claim_proof"] = self.claim.claim_proof
         return canonical(e.model_dump(mode="json"))
 
@@ -151,15 +154,18 @@ class Attempt:
                 if wire:
                     try:
                         async with asyncio.timeout(min(3, remaining(self.expires))):
-                            await self.producer.send_and_wait(
-                                ev.RESULTS,
-                                wire,
-                                key=str(self.e.workflow_execution_id).encode(),
-                            )
+                            with telemetry.span("publish result"):
+                                await self.producer.send_and_wait(
+                                    ev.RESULTS,
+                                    wire,
+                                    headers=telemetry.headers(),
+                                    key=str(self.e.workflow_execution_id).encode(),
+                                )
                         await asyncio.sleep(
                             min(0.25, max(0, remaining(self.expires) / 3))
                         )
                     except (KafkaError, TimeoutError):
+                        telemetry.operations.labels("result_publish_error").inc()
                         await asyncio.sleep(0.2)
                 if remaining(self.expires) <= 0:
                     return
@@ -175,6 +181,7 @@ class Attempt:
                         self.stop.set()
                         continue
                     if response.status_code in (401, 403, 404, 409):
+                        telemetry.operations.labels("renewal_rejected").inc()
                         return
                     response.raise_for_status()
                     lease = LeaseRenewResponse.model_validate_json(response.content)
@@ -185,6 +192,7 @@ class Attempt:
                         return
                     self.expires = lease.lease_expires_at
                 except (httpx.HTTPError, TimeoutError):
+                    telemetry.operations.labels("renewal_error").inc()
                     await asyncio.sleep(min(0.3, max(0, remaining(self.expires))))
         finally:
             self.stop.set()

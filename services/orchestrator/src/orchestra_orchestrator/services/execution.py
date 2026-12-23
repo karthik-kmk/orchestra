@@ -1,3 +1,4 @@
+from orchestra_common import telemetry as telemetry
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 import hmac
@@ -122,13 +123,21 @@ class Execution:
             old=old,
             new=new,
             stamp=row["transitioned"],
-            details=json.dumps({"reason": reason} if reason else {}),
+            details=json.dumps(
+                ({"reason": reason} if reason else {})
+                | ({"_trace": context} if (context := telemetry.carrier()) else {})
+            ),
         )
+        elapsed = None
+        if not task and row.get("completed_at") and row.get("started_at"):
+            elapsed = (row["completed_at"] - row["started_at"]).total_seconds()
+        telemetry.transition(self.q.db, entity, new, elapsed)
         await self.emit(kind, payload)
         logger.info(
             json.dumps(
                 dict(
                     service="orchestrator",
+                    **telemetry.ids(),
                     event=kind,
                     execution_id=str(self.q.run),
                     correlation_id=str(
@@ -165,6 +174,7 @@ class Execution:
                         json.dumps(
                             dict(
                                 service="orchestrator",
+                                **telemetry.ids(),
                                 event="dependency_count_repaired",
                                 execution_id=str(self.q.run),
                                 task_id=str(task["id"]),
@@ -310,10 +320,12 @@ class Execution:
         self, r: ev.Result, key: bytes, verified: list[ev.ArtifactUpload] | None = None
     ) -> None:
         def stale() -> None:
+            telemetry.operations.labels("stale_result").inc()
             logger.info(
                 json.dumps(
                     dict(
                         service="orchestrator",
+                        **telemetry.ids(),
                         event="result_rejected",
                         execution_id=str(self.q.run),
                         correlation_id=str(

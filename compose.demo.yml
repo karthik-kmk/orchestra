@@ -1,0 +1,125 @@
+name: orchestra-demo
+x-cluster: &cluster
+  CLUSTER_ID: zD8JzGFRR1iTFWgz1Ouv3Q
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093,2@kafka2:9093,3@kafka3:9093
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_HEAP_OPTS: -Xms128m -Xmx320m
+  BOOTSTRAP: kafka:9092,kafka2:9092,kafka3:9092
+x-runtime: &runtime
+  KAFKA: kafka:9092,kafka2:9092,kafka3:9092
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  METRICS_PORT: 9101
+x-worker-health: &worker-health
+  test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready',timeout=5)"]
+  interval: 10s
+  timeout: 7s
+  retries: 10
+  start_period: 30s
+services:
+  postgres:
+    ports: !override ["127.0.0.1:15433:5432"]
+  kafka:
+    cpus: 1.5
+    mem_limit: 900m
+    environment: *cluster
+  kafka2:
+    extends: {file: docker-compose.yml, service: kafka}
+    cpus: 1.5
+    mem_limit: 900m
+    environment:
+      <<: *cluster
+      KAFKA_NODE_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: SASL_PLAINTEXT://kafka2:9092
+    volumes:
+      - kraft2:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --command-config /tmp/node.properties --list"]
+  kafka3:
+    extends: {file: docker-compose.yml, service: kafka}
+    cpus: 1.5
+    mem_limit: 900m
+    environment:
+      <<: *cluster
+      KAFKA_NODE_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: SASL_PLAINTEXT://kafka3:9092
+    volumes:
+      - kraft3:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --command-config /tmp/node.properties --list"]
+  frontend:
+    mem_limit: 512m
+    cpus: 1.5
+    ports: !reset []
+  gateway:
+    image: nginx:1.28.1-alpine
+    ports: ["127.0.0.1:15173:80"]
+    volumes: ["./infrastructure/demo.conf:/etc/nginx/conf.d/default.conf:ro"]
+  api:
+    mem_limit: 512m
+    cpus: 1.5
+    scale: 2
+    ports: !reset []
+    environment:
+      <<: *runtime
+      UI_ORIGIN: http://localhost:15173
+      API_ORIGIN: http://localhost:15173
+  api-internal:
+    mem_limit: 512m
+    cpus: 1.5
+    environment: *runtime
+  worker:
+    mem_limit: 512m
+    cpus: 1.5
+    scale: 2
+    environment: *runtime
+  orchestrator:
+    mem_limit: 512m
+    cpus: 1.5
+    scale: 2
+    environment: *runtime
+  scheduler:
+    mem_limit: 512m
+    cpus: 1.5
+    scale: 2
+    environment: *runtime
+  statistics-sum:
+    mem_limit: 512m
+    cpus: 1.5
+    healthcheck: *worker-health
+    profiles: !reset []
+    environment: *runtime
+  statistics-count:
+    mem_limit: 512m
+    cpus: 1.5
+    healthcheck: *worker-health
+    profiles: !reset []
+    environment: *runtime
+  jaeger:
+    mem_limit: 384m
+    cpus: 1.0
+    image: jaegertracing/all-in-one:1.76.0
+    environment: {MEMORY_MAX_TRACES: 5000}
+    ports: ["127.0.0.1:16687:16686"]
+  prometheus:
+    mem_limit: 384m
+    cpus: 1.0
+    image: prom/prometheus:v3.8.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml","--storage.tsdb.retention.time=6h"]
+    volumes: ["./infrastructure/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:19090:9090"]
+  grafana:
+    mem_limit: 384m
+    cpus: 1.0
+    image: grafana/grafana:12.3.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${DEMO_GRAFANA_PASSWORD:?Set a local Grafana password}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes: ["./infrastructure/grafana:/etc/grafana/provisioning:ro"]
+    ports: ["127.0.0.1:13000:3000"]
+volumes:
+  kraft2:
+  kraft3:

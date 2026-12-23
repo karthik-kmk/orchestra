@@ -1,3 +1,4 @@
+from orchestra_common import telemetry
 import asyncio
 from uuid import UUID
 import httpx
@@ -28,6 +29,7 @@ async def delegate(
     if body:
         payload["body"] = body.model_dump(mode="json", exclude_unset=True)
     headers = {
+        **telemetry.carrier(),
         "Authorization": "Bearer " + cfg.scheduler_rpc_key.get_secret_value(),
         "X-Request-ID": ctx.req.state.request_id,
     }

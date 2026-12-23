@@ -51,7 +51,7 @@ def provision(
     missing = requested - existing
     if missing:
         for result in admin.create_topics(
-            [NewTopic(t, 1, 1) for t in sorted(missing)], request_timeout=4
+            [NewTopic(t, 1, -1) for t in sorted(missing)], request_timeout=4
         ).values():
             try:
                 result.result(5)

@@ -1,3 +1,4 @@
+from orchestra_common import telemetry
 import asyncio
 import json
 from uuid import UUID
@@ -127,7 +128,11 @@ async def reconcile(engine: AsyncEngine, interval: float) -> None:
             for row in batch:
                 try:
                     async with db.begin():
-                        await recover(db, row)
+                        q = Attempts(db, row["organization_id"], row["id"])
+                        with telemetry.span(
+                            "reconcile", await q.trace_context(row.get("task_id"))
+                        ):
+                            await recover(db, row)
                 except RecoveryConflict as exc:
                     # Roll back the affected transaction and retry on
                     # a later scan without blocking other workflows.

@@ -39,6 +39,8 @@ async def execute(
 
 
 async def isolated(values: Object, token: str, url: str) -> Object:
+    from orchestra_common.telemetry import carrier
+
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
@@ -53,7 +55,7 @@ async def isolated(values: Object, token: str, url: str) -> Object:
         },
     )
     try:
-        raw, _ = await process.communicate(canonical([values, token, url]))
+        raw, _ = await process.communicate(canonical([values, token, url, carrier()]))
         if process.returncode or len(raw) > 600000:
             return {"failure": "INFRASTRUCTURE"}
         result: Object = json.loads(raw)
@@ -76,12 +78,14 @@ async def child() -> None:
         import resource
 
         resource.setrlimit(resource.RLIMIT_AS, (512 * 1024**2, 512 * 1024**2))
-    values, token, url = json.load(sys.stdin.buffer)
+    values, token, url, trace_headers = json.load(sys.stdin.buffer)
     stream = sys.stdout.buffer
     sys.stdout = sys.stderr
     import_module(values["module"])
     async with httpx.AsyncClient(
-        base_url=url, headers={"Authorization": "Bearer " + token}, trust_env=False
+        base_url=url,
+        headers={"Authorization": "Bearer " + token, **trace_headers},
+        trust_env=False,
     ) as client:
         result = await execute(values, client, asyncio.Event())
     stream.write(canonical(result))

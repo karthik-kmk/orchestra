@@ -10,4 +10,4 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --package orchest
 USER 10001
 FROM base AS runtime
 USER 10001
-CMD ["/app/.venv/bin/uvicorn","orchestra_api.main:create_app","--factory","--host","0.0.0.0","--no-access-log","--log-level","warning"]
+CMD ["/app/.venv/bin/uvicorn","orchestra_api.main:create_app","--factory","--host","0.0.0.0","--timeout-graceful-shutdown","6","--no-access-log","--log-level","warning"]

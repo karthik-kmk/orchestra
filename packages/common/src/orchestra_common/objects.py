@@ -1,3 +1,4 @@
+from .telemetry import storage
 import asyncio
 from hashlib import sha256
 from contextlib import closing
@@ -38,7 +39,8 @@ async def upload(s: Storage, key: str, data: bytes, mime: str) -> None:
                 Bucket=BUCKET, Key=key, Body=data, ContentType=mime, IfNoneMatch="*"
             )
 
-    await asyncio.to_thread(send)
+    with storage("upload"):
+        await asyncio.to_thread(send)
 
 
 async def read(s: Storage, key: str, size: int, checksum: str, mime: str) -> bytes:
@@ -58,4 +60,5 @@ async def read(s: Storage, key: str, size: int, checksum: str, mime: str) -> byt
                     raise ValueError("Integrity mismatch")
                 return data
 
-    return await asyncio.to_thread(fetch)
+    with storage("download"):
+        return await asyncio.to_thread(fetch)

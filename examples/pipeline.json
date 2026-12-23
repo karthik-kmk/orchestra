@@ -1,0 +1,73 @@
+{
+  "name": "pipeline",
+  "definition": {
+    "name": "pipeline",
+    "tasks": [
+      {
+        "id": "generate",
+        "type": "builtin.generate",
+        "task_version": "1.0.0",
+        "inputs": {
+          "count": 10
+        }
+      },
+      {
+        "id": "validate",
+        "type": "builtin.validate",
+        "task_version": "1.0.0",
+        "inputs": {
+          "rows": "${tasks.generate.output}"
+        },
+        "depends_on": [
+          "generate"
+        ]
+      },
+      {
+        "id": "transform",
+        "type": "builtin.transform",
+        "task_version": "1.0.0",
+        "inputs": {
+          "rows": "${tasks.generate.output}",
+          "factor": 2
+        },
+        "depends_on": [
+          "generate"
+        ]
+      },
+      {
+        "id": "aggregate",
+        "type": "builtin.aggregate",
+        "task_version": "1.0.0",
+        "inputs": {
+          "values": "${tasks.transform.output}"
+        },
+        "depends_on": [
+          "transform",
+          "validate"
+        ]
+      },
+      {
+        "id": "report",
+        "type": "builtin.report",
+        "task_version": "1.0.0",
+        "inputs": {
+          "rows": 10000
+        },
+        "depends_on": [
+          "aggregate"
+        ]
+      },
+      {
+        "id": "read_report",
+        "type": "builtin.read_report",
+        "task_version": "1.0.0",
+        "inputs": {
+          "report": "${tasks.report.output}"
+        },
+        "depends_on": [
+          "report"
+        ]
+      }
+    ]
+  }
+}

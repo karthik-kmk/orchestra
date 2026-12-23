@@ -1,3 +1,8 @@
+import asyncio
+from sqlalchemy.ext.asyncio import AsyncSession
+from orchestra_common import telemetry
+from orchestra_common.sql import Queries
+from .repositories.dispatch import queue_depth
 from fastapi import FastAPI
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncEngine
@@ -29,6 +34,26 @@ def database(s: Settings) -> AsyncEngine:
     )
 
 
+async def observe_queues(engine: AsyncEngine) -> None:
+    # A failed observation must never trip readiness or delay dispatch.
+    while True:
+        try:
+            async with asyncio.timeout(2), AsyncSession(engine) as db:
+                depths = await queue_depth(Queries(db))
+            for name, value in depths.items():
+                telemetry.state.labels(name).set(value)
+        except Exception:
+            telemetry.operations.labels("queue_probe_failure").inc()
+            for name in (
+                "active_workflows",
+                "ready_tasks",
+                "dispatched_tasks",
+                "retry_wait_tasks",
+            ):
+                telemetry.state.labels(name).set(float("nan"))
+        await asyncio.sleep(10)
+
+
 def create_app() -> FastAPI:
     s = load(Settings)
     app = health_app("orchestrator", s)
@@ -49,5 +74,17 @@ def create_app() -> FastAPI:
         dispatcher=lambda: run(engine),
         reconciliation=lambda: reconcile(engine, s.reconciliation_seconds),
     )
+    if telemetry.Diagnostics().metrics_port:
+
+        async def start_monitor() -> None:
+            app.state.queue_monitor = asyncio.create_task(observe_queues(engine))
+
+        async def stop_monitor() -> None:
+            task = app.state.queue_monitor
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        app.router.add_event_handler("startup", start_monitor)
+        app.router.add_event_handler("shutdown", stop_monitor)
     app.router.add_event_handler("shutdown", engine.dispose)
     return app

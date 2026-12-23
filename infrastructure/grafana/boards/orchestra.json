@@ -1,0 +1,458 @@
+{
+  "uid": "orchestra",
+  "title": "Orchestra operations",
+  "schemaVersion": 39,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Scrape health",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [{"refId":"A","expr":"up"}]
+    },
+    {
+      "id": 2,
+      "title": "Readiness",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "orchestra_ready",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "HTTP requests by status",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 0,
+        "y": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by(job,status)(rate(orchestra_http_requests_total[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Time to headers",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 12,
+        "y": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.5,sum by (le)(rate(orchestra_http_seconds_bucket[2m])))",
+          "refId": "A",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95,sum by (le)(rate(orchestra_http_seconds_bucket[2m])))",
+          "refId": "B",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.99,sum by (le)(rate(orchestra_http_seconds_bucket[2m])))",
+          "refId": "C",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Live subscriptions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 0,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "orchestra_streams",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Worker slot utilization",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 12,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum(orchestra_state{signal=\"busy\"}) / sum(orchestra_state{signal=\"capacity\"})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Published transitions per second",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 0,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by(kind,status)(rate(orchestra_published_total[2m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Operation p95",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 12,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95,sum by (le,operation)(rate(orchestra_latency_seconds_bucket[2m])))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Consumer lag",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 0,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by(group)(orchestra_kafka_lag)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Outbox rows",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 12,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "max by(job,signal)(orchestra_state{signal=~\"outbox_pending|outbox_claimed\"})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Oldest outstanding publication",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 0,
+        "y": 35
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "expr": "max by(job)(orchestra_state{signal=\"outbox_age_seconds\"})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Reliability events",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 12,
+        "y": 35
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by(operation)(increase(orchestra_operations_total[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Scheduler leadership",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 0,
+        "y": 42
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "orchestra_state{signal=\"leader\"}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Schedule outcomes",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 12,
+        "y": 42
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by(operation)(increase(orchestra_operations_total{operation=~\"occurrence_.*|elected\"}[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Published retries and expired leases since process start",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 0,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by(kind)(orchestra_published_total{kind=~\"task.retry_scheduled|task.lease_expired\"})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Worker slots",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "orchestra"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 7,
+        "x": 12,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by(signal)(orchestra_state{signal=~\"capacity|busy\"})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title":"Committed state changes per second",
+      "type":"timeseries",
+      "datasource":{"type":"prometheus","uid":"orchestra"},
+      "gridPos":{"w":12,"h":7,"x":0,"y":56},
+      "targets":[{"refId":"A","expr":"sum by(entity,status)(rate(orchestra_committed_total[2m]))"}]
+    },
+    {
+      "id": 18,
+      "title":"Dependencies",
+      "type":"timeseries",
+      "datasource":{"type":"prometheus","uid":"orchestra"},
+      "gridPos":{"w":12,"h":7,"x":12,"y":56},
+      "targets":[{"refId":"A","expr":"orchestra_dependency_ready"}]
+    },
+    {
+      "id": 19,
+      "title":"Active workflows and queued tasks",
+      "type":"timeseries",
+      "datasource":{"type":"prometheus","uid":"orchestra"},
+      "gridPos":{"w":24,"h":7,"x":0,"y":63},
+      "targets":[{"refId":"A","expr":"max by(signal)(orchestra_state{signal=~\"active_workflows|ready_tasks|dispatched_tasks|retry_wait_tasks\"})"}]
+    }
+  ]
+}

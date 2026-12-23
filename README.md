@@ -2,6 +2,10 @@
 
 Self-hosted workflow orchestration with identity, SDK registration, immutable workflow publication and durable DAG dispatch. Standard and custom Python workers execute published versions. The Orchestrator reconciles stalled work and retries automatically. Scheduler replicas coordinate one-time and cron runs through PostgreSQL. The browser workspace supports authoring, monitoring and administration.
 
+## Live monitoring and replicated demo
+
+Execution details use authenticated server-sent notifications with periodic snapshot reconciliation. The [demo guide](docs/OBSERVABILITY.md) covers the isolated three-broker stack, operational dashboards, traces, workflow examples, automated failover checks and cleanup. Use the development commands below for the single-broker setup.
+
 ## Browser workspace
 
 Start the stack and bootstrap the administrator using the PowerShell sections below. Open http://localhost:5173 and sign in with that account. Keep the configured origin and browser URL consistent for cookie rotation. Access tokens stay in memory. Tabs coordinate refresh with Web Locks where available and notify each other of logout through BroadcastChannel. Only theme and navigation preferences use local storage.
@@ -21,7 +25,7 @@ All three roles can inspect resources, export workflows and run, cancel or rerun
 
 Feature pages under `frontend/src/features` share typed transport, React Query, React Flow and schema controls. Layout is separate from execution definitions. JSON Schema controls cover primitives, nested objects, arrays, enums, nullable values, defaults and local definitions. Use Edit JSON for complex unions and undeclared fields. Validation hints complement server validation. Collection lookups stop after ten pages of 100, with up to four concurrent version lookups. Execution detail resolves immutable version IDs through public workflow summaries.
 
-Choose Dark, Light or System in the header or open Account settings from your initials to review your role, change theme or sign out. The CSS tokens use graphite and off-white surfaces, indigo actions, cyan activity and named status badges. Active execution snapshots poll every 2.5 seconds, execution lists every 6 seconds, worker detail every 10 seconds, schedules and overview every 15 seconds, occurrences every 5 seconds and readiness every 30 seconds. Background polling pauses in hidden tabs. Terminal runs refresh details then stop interval polling. SSE is deferred to TASK-09 and manual release verification to TASK-10.
+Choose Dark, Light or System in the header or open Account settings from your initials to review your role, change theme or sign out. The CSS tokens use graphite and off-white surfaces, indigo actions, cyan activity and named status badges. Active execution snapshots poll every 2.5 seconds, execution lists every 6 seconds, worker detail every 10 seconds, schedules and overview every 15 seconds, occurrences every 5 seconds and readiness every 30 seconds. Background polling pauses in hidden tabs. Terminal runs refresh details then stop interval polling. Live execution hints use authenticated SSE. Polling continues during reconnects. Manual release verification remains deferred to TASK-10.
 
 ```powershell
 Push-Location frontend
@@ -468,6 +472,8 @@ Remove-Item Env:SCHEDULER_REPLICAS
 One dedicated session holds the lock. Both replicas can serve writes and publish outbox events. A standby can be ready. During dependency failure check `/health/live` and `/health/ready` separately. Compose DNS can briefly route a request to a failing replica. After a 503 or timeout, retry creation with identical content and ID. For an ambiguous edit or archive, refetch before retrying. Missing If-Match returns 428 and a stale revision returns 412. Conflicting IDs or active names return 409. Invalid fields, times or inputs return 422.
 
 ### Manual checks deferred to TASK-10
+
+Include the [replicated demo and observability checklist](docs/OBSERVABILITY.md) when reviewing the release.
 
 Use the sign-in example above for a fresh administrator or developer token. Choose an existing published version that accepts empty inputs and has compatible workers, such as the statistics workflow with the statistics workers running. Operators may read schedules and history.
 

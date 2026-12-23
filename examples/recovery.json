@@ -1,0 +1,24 @@
+{
+  "name": "recovery",
+  "definition": {
+    "name": "recovery",
+    "tasks": [
+      {
+        "id": "delay",
+        "type": "builtin.delay",
+        "task_version": "1.0.0",
+        "inputs": {
+          "seconds": 23
+        },
+        "timeout_seconds": 60,
+        "retry": {
+          "max_attempts": 3,
+          "initial_delay_seconds": 2,
+          "max_delay_seconds": 4,
+          "jitter": false,
+          "backoff": "exponential"
+        }
+      }
+    ]
+  }
+}

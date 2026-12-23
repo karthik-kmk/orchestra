@@ -1,3 +1,5 @@
+import time
+from orchestra_common import telemetry
 import asyncio
 import logging
 import socket
@@ -76,7 +78,14 @@ class Runtime:
 
     async def launch(self, a: Attempt) -> None:
         try:
-            await a.run()
+            with (
+                telemetry.span("worker attempt") as current,
+                telemetry.latency.labels("attempt").time(),
+            ):
+                current.set_attribute("execution_id", str(a.e.workflow_execution_id))
+                current.set_attribute("task_id", str(a.d.task_execution_id))
+                current.set_attribute("attempt_id", str(a.d.attempt_id))
+                await a.run()
         except Exception as exc:
             logging.error(
                 '{"service":"worker","event":"attempt_interrupted","error":"%s","attempt_id":"%s"}',
@@ -84,6 +93,7 @@ class Runtime:
                 a.d.attempt_id,
             )
         finally:
+            telemetry.state.labels("busy").dec()
             self.active.pop(a.d.attempt_id, None)
             self.capacity_changed.set()
             self.slots.release()
@@ -101,6 +111,7 @@ class Runtime:
             return True
         partition = TopicPartition(record.topic, record.partition)
         if self.slots.locked():
+            telemetry.operations.labels("backpressure").inc()
             consumer.pause(partition)
         while self.slots.locked():
             if partition not in consumer.assignment() or self.draining:
@@ -162,6 +173,11 @@ class Runtime:
                             self.s.renew_seconds,
                             self.s.inline_bytes,
                         )
+                        telemetry.state.labels("busy").inc()
+                        telemetry.operations.labels("claim").inc()
+                        telemetry.latency.labels("dispatch_to_claim").observe(
+                            max(0, time.time() - envelope.occurred_at.timestamp())
+                        )
                         self.active[d.attempt_id] = attempt
                         job = asyncio.create_task(self.launch(attempt))
                         self.jobs.add(job)
@@ -188,7 +204,9 @@ class Runtime:
                 continue
             record = await consumer.getone()
             tp = TopicPartition(record.topic, record.partition)
-            if not await self.receive(consumer, route, record):
+            with telemetry.span("dispatch claim", telemetry.incoming(record)):
+                received = await self.receive(consumer, route, record)
+            if not received:
                 if tp in consumer.assignment():
                     consumer.seek(tp, record.offset)
                 await asyncio.sleep(0.2)
@@ -249,6 +267,7 @@ class Runtime:
             def options(route: Route) -> Object:
                 auth = accounts[route.routing_group]
                 return dict(
+                    metadata_max_age_ms=10000,
                     bootstrap_servers=s.kafka,
                     security_protocol="SASL_PLAINTEXT",
                     sasl_mechanism="SCRAM-SHA-256",
@@ -259,6 +278,7 @@ class Runtime:
 
             self.client = await stack.enter_async_context(
                 httpx.AsyncClient(
+                    event_hooks={"request": [inject]},
                     base_url=s.engine_url + "/internal/v1/attempts/",
                     headers={
                         "Authorization": "Bearer " + s.worker_token.get_secret_value()
@@ -304,6 +324,14 @@ class Runtime:
                     ]
                 for route, member in members:
                     loops.append(asyncio.create_task(self.poll(member.result(), route)))
+                telemetry.state.labels("capacity").set(s.concurrency)
+                loops.append(
+                    asyncio.create_task(
+                        telemetry.sample_lag(
+                            "dispatch", [member.result() for _, member in members]
+                        )
+                    )
+                )
                 self.ready = True
                 shutdown = asyncio.create_task(self.shutdown.wait())
                 done, _ = await asyncio.wait(
@@ -313,6 +341,7 @@ class Runtime:
                 for completed in done:
                     completed.result()
             finally:
+                telemetry.state.labels("capacity").set(0)
                 self.ready = False
                 self.draining = True
                 for loop in loops[2:]:
@@ -347,3 +376,7 @@ class Runtime:
                     type(exc).__name__,
                 )
                 await asyncio.sleep(2)
+
+
+async def inject(request: httpx.Request) -> None:
+    request.headers.update(telemetry.carrier())

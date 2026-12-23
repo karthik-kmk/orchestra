@@ -1,3 +1,4 @@
+from . import telemetry as t
 import asyncio
 import json
 import logging
@@ -16,6 +17,7 @@ type Loop = Callable[[], Awaitable[None]]
 
 def broker(host: str, user: Service, password: SecretStr) -> Row:
     return dict(
+        metadata_max_age_ms=10000,
         bootstrap_servers=host,
         security_protocol="SASL_PLAINTEXT",
         sasl_mechanism="PLAIN",
@@ -29,6 +31,9 @@ async def enqueue(
     q: Queries, service: Service, topic: str, key: UUID, message: BaseModel
 ) -> None:
     data = message.model_dump(mode="json", exclude_unset=True)
+    with t.span("outbox " + data["event_type"]) as current:
+        current.set_attribute("execution_id", str(key))
+        data.update(t.carrier())
     await q.execute(
         f"""insert into messaging.{service}_outbox(organization_id,id,topic,partition_key,event_type,schema_version,envelope)
  values(:org,:id,:topic,:key,:kind,1,cast(:body as jsonb))""",
@@ -76,13 +81,20 @@ class Publisher:
 
     async def publish(self, producer: Any, row: Row) -> None:
         try:
-            async with asyncio.timeout(10):
-                await producer.send_and_wait(
-                    row["topic"],
-                    json.dumps(row["envelope"], ensure_ascii=False).encode(),
-                    key=row["partition_key"].encode(),
-                )
+            t.operations.labels("publish_attempt").inc()
+            with (
+                t.span("publish " + row["event_type"], row["envelope"]),
+                t.latency.labels("publish").time(),
+            ):
+                async with asyncio.timeout(10):
+                    await producer.send_and_wait(
+                        row["topic"],
+                        json.dumps(row["envelope"], ensure_ascii=False).encode(),
+                        headers=t.headers(),
+                        key=row["partition_key"].encode(),
+                    )
         except Exception:
+            t.operations.labels("publish_failure").inc()
             logging.warning(
                 json.dumps(
                     dict(
@@ -98,8 +110,34 @@ class Publisher:
         if not await self.finish(row, True):
             logging.warning('{"event":"outbox_claim_superseded"}')
 
+        else:
+            payload = row["envelope"]["payload"]
+            t.published.labels(
+                row["event_type"],
+                payload.get("task_status") or payload.get("workflow_status") or "none",
+            ).inc()
+
+    async def backlog(self) -> None:
+        while True:
+            try:
+                async with asyncio.timeout(2), AsyncSession(self.engine) as db:
+                    rows = await Queries(db).rows(
+                        f"""select status,count(*) n,extract(epoch from clock_timestamp()-min(created_at)) age from {self.table} where status in ('CLAIMED','PENDING') group by status"""
+                    )
+                for status in ("CLAIMED", "PENDING"):
+                    t.state.labels("outbox_" + status.lower()).set(
+                        sum(r["n"] for r in rows if r["status"] == status)
+                    )
+                t.state.labels("outbox_age_seconds").set(
+                    max((float(r["age"]) for r in rows), default=0)
+                )
+            except Exception:
+                t.operations.labels("backlog_probe_failure").inc()
+            await asyncio.sleep(10)
+
     async def run(self) -> None:
         producer = AIOKafkaProducer(**self.options, acks="all")
+        monitor = asyncio.create_task(self.backlog())
         try:
             await producer.start()
             while True:
@@ -110,6 +148,8 @@ class Publisher:
                     for row in batch:
                         group.create_task(self.publish(producer, row))
         finally:
+            monitor.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
             await producer.stop()
 
 

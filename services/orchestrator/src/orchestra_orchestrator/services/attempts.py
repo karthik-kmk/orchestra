@@ -1,3 +1,4 @@
+from orchestra_common import telemetry
 from uuid import UUID
 import re
 import httpx
@@ -31,7 +32,10 @@ async def identify(s: Settings, token: str, scope: str) -> Row:
     async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
         response = await client.post(
             s.identity_url + "/internal/v1/credentials/introspect",
-            headers={"Authorization": "Bearer " + s.engine_token.get_secret_value()},
+            headers={
+                **telemetry.carrier(),
+                "Authorization": "Bearer " + s.engine_token.get_secret_value(),
+            },
             json={"token": token, "required_scope": scope},
         )
         response.raise_for_status()

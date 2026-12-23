@@ -1,0 +1,46 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 3s
+scrape_configs:
+  - job_name: api
+    dns_sd_configs:
+      - names: [api]
+        type: A
+        port: 9101
+        refresh_interval: 10s
+  - job_name: api-internal
+    dns_sd_configs:
+      - names: [api-internal]
+        type: A
+        port: 9101
+        refresh_interval: 10s
+  - job_name: worker
+    dns_sd_configs:
+      - names: [worker]
+        type: A
+        port: 9101
+        refresh_interval: 10s
+  - job_name: statistics-sum
+    dns_sd_configs:
+      - names: [statistics-sum]
+        type: A
+        port: 9101
+        refresh_interval: 10s
+  - job_name: statistics-count
+    dns_sd_configs:
+      - names: [statistics-count]
+        type: A
+        port: 9101
+        refresh_interval: 10s
+  - job_name: scheduler
+    dns_sd_configs:
+      - names: [scheduler]
+        type: A
+        port: 9101
+        refresh_interval: 10s
+  - job_name: orchestrator
+    dns_sd_configs:
+      - names: [orchestrator]
+        type: A
+        port: 9101
+        refresh_interval: 10s
